@@ -16,6 +16,7 @@ PACK = 20 * 2**20
 class FakeTelegram:
     def __init__(self, root):
         self.root, self.last, self.pin_id, self.fail_after = root, 0, None, None
+        self.sent = 0  # bytes uploaded
         root.mkdir()
 
     def upload(self, path, name, caption=""):
@@ -25,6 +26,7 @@ class FakeTelegram:
             self.fail_after -= 1
         self.last += 1
         shutil.copy(path, self.root / str(self.last))
+        self.sent += Path(path).stat().st_size
         return self.last
 
     def download(self, msg_id, path):
@@ -127,6 +129,26 @@ class BackupTest(unittest.TestCase):
                 pass
         self.tg.fail_after = None
         self.run_backup()
+        self.assert_restores()
+
+    def test_interrupted_large_file_resumes(self):
+        # big.mp4 spans three 20 MiB packs; the third upload fails
+        self.tg.fail_after = 2
+        with self.assertRaises(OSError):
+            self.run_backup()
+        self.tg.fail_after, self.tg.sent = None, 0
+        self.run_backup()
+        # Two packs held 4 of its 7 chunks: resend the other 3 (~18 MiB), not all 50 MiB
+        self.assertLess(self.tg.sent, 20 * 2**20)
+        self.assert_restores()
+
+    def test_repeated_chunks_stored_once(self):
+        chunk = os.urandom(backup.CHUNK)
+        self.write("upload/u1/repeats.bin", chunk * 3)
+        self.write("upload/u1/prefix.bin", chunk + b"tail")
+        self.tg.sent = 0
+        self.run_backup()
+        self.assertLess(self.tg.sent, 50 * 2**20 + 2 * backup.CHUNK)  # big.mp4 + one copy + slack
         self.assert_restores()
 
     def test_failed_index_publish_is_retried(self):

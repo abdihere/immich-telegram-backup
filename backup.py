@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS packs(id INTEGER PRIMARY KEY, msg_id INTEGER, size IN
 -- chunks: JSON list of [pack id, offset, length], one per CHUNK bytes of plaintext
 CREATE TABLE IF NOT EXISTS blobs(sha TEXT PRIMARY KEY, size INTEGER, chunks TEXT);
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, sha TEXT);
+-- every uploaded chunk by its plaintext SHA-256: lets an interrupted large file resume
+CREATE TABLE IF NOT EXISTS chunks(sha TEXT PRIMARY KEY, pack INTEGER, offset INTEGER, length INTEGER);
 """
 
 
@@ -291,23 +293,34 @@ def open_state(remote, state, passphrase):
 # ---------------------------------------------------------------- backup
 
 class Packer:
-    """Accumulates encrypted chunks and commits files once their packs are uploaded."""
+    """Accumulates encrypted chunks and commits files once their packs are uploaded.
+    Each uploaded chunk is recorded, so a run cut off in the middle of a large file
+    resumes after its last uploaded pack instead of starting the file again."""
 
     def __init__(self, db, crypto, remote, state, pack_size):
         self.db, self.crypto, self.remote = db, crypto, remote
         self.path, self.pack_size = state / "pack.tmp", pack_size
         self.pending = {}  # sha -> (size, chunks), fully packed but maybe not uploaded
         self.files = []    # (path, size, mtime_ns, sha) waiting on pending
+        self.current = {}  # chunk sha -> ref, for chunks in the pack being built
         self.uploaded = 0
+        self.progress = ""
         self.next_id = db.execute("SELECT coalesce(max(id), 0) + 1 FROM packs").fetchone()[0]
         self.out = open(self.path, "wb")
 
     def add_chunk(self, data):
+        sha = hashlib.sha256(data).hexdigest()
+        if sha in self.current:
+            return self.current[sha]
+        row = self.db.execute("SELECT pack, offset, length FROM chunks WHERE sha = ?", (sha,)).fetchone()
+        if row:
+            return list(row)
         data = self.crypto.encrypt(data)
         if self.out.tell() and self.out.tell() + len(data) > self.pack_size:
             self.flush()
         ref = [self.next_id, self.out.tell(), len(data)]
         self.out.write(data)
+        self.current[sha] = ref
         return ref
 
     def flush(self):
@@ -315,16 +328,18 @@ class Packer:
         self.out.close()
         if size:
             msg_id = self.remote.upload(self.path, f"pack-{self.next_id:06d}.bin")
-            log.info("Uploaded pack %d (%s)", self.next_id, human(size))
+            log.info("Uploaded pack %d (%s)%s", self.next_id, human(size), self.progress)
         with self.db:
             if size:
                 self.db.execute("INSERT INTO packs VALUES(?, ?, ?)", (self.next_id, msg_id, size))
+                self.db.executemany("INSERT OR IGNORE INTO chunks VALUES(?, ?, ?, ?)",
+                                    [(s, *ref) for s, ref in self.current.items()])
                 self.next_id += 1
                 self.uploaded += size
             self.db.executemany("INSERT OR IGNORE INTO blobs VALUES(?, ?, ?)",
                                 [(s, n, json.dumps(c)) for s, (n, c) in self.pending.items()])
             self.db.executemany("INSERT OR REPLACE INTO files VALUES(?, ?, ?, ?)", self.files)
-        self.pending, self.files = {}, []
+        self.pending, self.files, self.current = {}, [], {}
         self.out = open(self.path, "wb")
 
     def close(self):
@@ -395,10 +410,21 @@ def run_backup(remote, source, state, passphrase, dirs, pack_size):
     if warning := check_db_dump(source, paths):
         problems.append(warning)
     packer = Packer(db, crypto, remote, state, pack_size)
+    todo = {}  # path -> size, for the files this run has to read
+    for path in paths:
+        with contextlib.suppress(OSError):
+            st = path.stat()
+            if known.get(str(path.relative_to(source))) != (st.st_size, st.st_mtime_ns):
+                todo[path] = st.st_size
+    total, done, left = sum(todo.values()), 0, len(todo)
+    log.info("%d files, %d of them new or changed (%s)", len(paths), len(todo), human(total))
     seen, new = set(), 0
     try:
         for path in paths:
             rel = str(path.relative_to(source))
+            if path in todo:
+                packer.progress = f"; {human(done)} of {human(total)} read, {left} files left"
+                done, left = done + todo[path], left - 1
             try:
                 rel.encode()
                 st = path.stat()
@@ -550,6 +576,7 @@ def verify(remote, state, passphrase, repair=False):
         with db:
             db.executemany("DELETE FROM packs WHERE id = ?", [(p,) for p in bad])
             db.executemany("DELETE FROM blobs WHERE sha = ?", [(s,) for s in lost])
+            db.executemany("DELETE FROM chunks WHERE pack = ?", [(p,) for p in bad])
             db.executemany("DELETE FROM files WHERE sha = ?", [(s,) for s in lost])
         log.info("Forgot the damaged packs; the next run re-uploads those files from disk")
     db.close()
