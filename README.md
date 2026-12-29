@@ -48,6 +48,7 @@ need all of them to restore on a new machine.
 | --- | --- |
 | `immich-backup stop` | Dump the database, stop Immich, upload in the background |
 | `immich-backup` | Back up without stopping; also works while Immich is off |
+| `immich-backup background` | Like `stop` but Immich keeps running; for long uploads |
 | `immich-backup verify` | Check every bundle still exists and test-decrypt one |
 | `immich-backup verify --repair` | Also re-upload lost files on the next run |
 | `immich-backup restore DIR` | Restore everything into DIR, never overwriting files |

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # immich-backup                 dump the database if Immich is running, then upload
 # immich-backup stop            dump, stop Immich, then upload in the background
+# immich-backup background      dump, then upload in the background; Immich keeps running
 # immich-backup check           test the Telegram setup
 # immich-backup verify [--repair]
 # immich-backup restore DIR [--path PREFIX] [--index MESSAGE_ID]
@@ -78,11 +79,13 @@ case "${1:-run}" in
   run)
     if running; then dump; else echo "Immich is off, uploading the existing files and dumps."; fi
     upload ;;
-  stop)
+  stop|background)
     if running; then
       dump
-      systemctl --user stop "$UNIT"
-      echo "Immich stopped."
+      if [ "$1" = stop ]; then
+        systemctl --user stop "$UNIT"
+        echo "Immich stopped."
+      fi
     fi
     touch "$DIR/.pending"
     if systemctl --user is-active --quiet "$UPLOAD_UNIT"; then
@@ -110,5 +113,5 @@ case "${1:-run}" in
     tool --mount "type=bind,source=$target,target=/restore" restore /restore "$@" ;;
   check|verify) tool "$@" ;;
   build) build ;;
-  *) sed -n '2,8s/^# //p' "${BASH_SOURCE[0]}"; exit 1 ;;
+  *) sed -n '2,9s/^# //p' "${BASH_SOURCE[0]}"; exit 1 ;;
 esac
