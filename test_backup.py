@@ -183,5 +183,17 @@ class BackupTest(unittest.TestCase):
         self.assert_restores()
 
 
+class ProxyTest(unittest.TestCase):
+    def test_parse(self):
+        self.assertIsNone(backup.parse_proxy(""))
+        self.assertEqual(backup.parse_proxy("socks5h://127.0.0.1:10808"), {
+            "proxy_type": "socks5", "addr": "127.0.0.1", "port": 10808, "rdns": True})
+        p = backup.parse_proxy("http://us%40r:p%3Ass@proxy.lan:8080")
+        self.assertEqual((p["proxy_type"], p["username"], p["password"]), ("http", "us@r", "p:ss"))
+        for bad in ("127.0.0.1:10808", "socks5h://127.0.0.1", "ftp://h:1", "socks5://h:x"):
+            with self.assertRaises(backup.BackupError):
+                backup.parse_proxy(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

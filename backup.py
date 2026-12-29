@@ -63,6 +63,27 @@ class Crypto:
 
 # ---------------------------------------------------------------- Telegram
 
+def parse_proxy(url):
+    """TG_PROXY such as socks5h://user:pass@127.0.0.1:10808 -> Telethon's proxy dict."""
+    if not url:
+        return None
+    from urllib.parse import unquote, urlsplit
+    u = urlsplit(url)
+    kinds = {"socks5": "socks5", "socks5h": "socks5", "socks4": "socks4", "socks4a": "socks4",
+             "http": "http"}
+    try:
+        port = u.port
+    except ValueError:
+        port = None
+    if u.scheme not in kinds or not u.hostname or not port:
+        raise BackupError(f"TG_PROXY must look like socks5h://127.0.0.1:1080, not {url!r}")
+    proxy = {"proxy_type": kinds[u.scheme], "addr": u.hostname, "port": port, "rdns": True}
+    if u.username:
+        proxy["username"] = unquote(u.username)
+        proxy["password"] = unquote(u.password or "")
+    return proxy
+
+
 class Telegram:
     """Each operation opens its own connection, so nothing idles during hashing."""
 
@@ -71,6 +92,7 @@ class Telegram:
         self.api_hash = env("TG_API_HASH")
         self.token = env("TG_BOT_TOKEN")
         self.chat = int(env("TG_CHAT_ID"))
+        self.proxy = parse_proxy(os.environ.get("TG_PROXY", ""))
         self.session_file = state / "telegram.session"
         self.session = self.session_file.read_text() if self.session_file.exists() else ""
 
@@ -90,7 +112,7 @@ class Telegram:
         from telethon import TelegramClient
         from telethon.sessions import StringSession
         client = TelegramClient(StringSession(self.session), self.api_id, self.api_hash,
-                                flood_sleep_threshold=24 * 3600)
+                                flood_sleep_threshold=24 * 3600, proxy=self.proxy)
         await client.start(bot_token=self.token)
         try:
             if not self.session:
