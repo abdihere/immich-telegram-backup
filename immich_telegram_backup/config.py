@@ -1,0 +1,90 @@
+"""Settings, read from environment variables (see .env.example)."""
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from . import BackupError
+
+MODES = ("encrypted", "plain")
+
+
+@dataclass
+class Config:
+    passphrase: str = ""
+    api_id: int = 0
+    api_hash: str = ""
+    bot_token: str = ""
+    chat_id: int = 0
+    proxy: dict | None = None
+    immich_url: str = "http://localhost:2283"
+    immich_api_key: str = ""
+    mode: str = ""  # empty: whatever the index says, encrypted for a new backup
+    dirs: list = field(default_factory=lambda: ["library", "upload", "profile"])
+    library: Path = Path("/library")
+    state: Path = Path("/state")
+    dump_timeout: int = 1800
+
+    def require(self, *names):
+        missing = [n for n in names if not getattr(self, n)]
+        if missing:
+            env = {"passphrase": "BACKUP_PASSPHRASE", "api_id": "TG_API_ID", "api_hash": "TG_API_HASH",
+                   "bot_token": "TG_BOT_TOKEN", "chat_id": "TG_CHAT_ID",
+                   "immich_api_key": "IMMICH_API_KEY"}
+            raise BackupError("not set: " + ", ".join(env.get(n, n) for n in missing))
+
+    def require_telegram(self):
+        self.require("passphrase", "api_id", "api_hash", "bot_token", "chat_id")
+
+
+def _int(env, name, default=0):
+    value = env.get(name, "").strip()
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        raise BackupError(f"{name} must be a number, not {value!r}") from None
+
+
+def load(env=None):
+    env = os.environ if env is None else env
+    mode = env.get("BACKUP_MODE", "").strip().lower()
+    if mode and mode not in MODES:
+        raise BackupError(f"BACKUP_MODE must be one of {', '.join(MODES)}")
+    dirs = [d.strip().strip("/") for d in env.get("BACKUP_DIRS", "").split(",") if d.strip()]
+    return Config(
+        passphrase=env.get("BACKUP_PASSPHRASE", ""),
+        api_id=_int(env, "TG_API_ID"),
+        api_hash=env.get("TG_API_HASH", "").strip(),
+        bot_token=env.get("TG_BOT_TOKEN", "").strip(),
+        chat_id=_int(env, "TG_CHAT_ID"),
+        proxy=parse_proxy(env.get("TG_PROXY", "").strip()),
+        immich_url=(env.get("IMMICH_URL", "").strip() or "http://localhost:2283").rstrip("/"),
+        immich_api_key=env.get("IMMICH_API_KEY", "").strip(),
+        mode=mode,
+        dirs=dirs or ["library", "upload", "profile"],
+        library=Path(env.get("LIBRARY", "/library")),
+        state=Path(env.get("STATE", "/state")),
+        dump_timeout=_int(env, "DUMP_TIMEOUT", 1800),
+    )
+
+
+def parse_proxy(url):
+    """TG_PROXY such as socks5h://user:pass@127.0.0.1:10808 -> Telethon's proxy dict."""
+    if not url:
+        return None
+    u = urlsplit(url)
+    kinds = {"socks5": "socks5", "socks5h": "socks5", "socks4": "socks4", "socks4a": "socks4",
+             "http": "http"}
+    try:
+        port = u.port
+    except ValueError:
+        port = None
+    if u.scheme not in kinds or not u.hostname or not port:
+        raise BackupError(f"TG_PROXY must look like socks5h://127.0.0.1:1080, not {url!r}")
+    proxy = {"proxy_type": kinds[u.scheme], "addr": u.hostname, "port": port, "rdns": True}
+    if u.username:
+        proxy["username"] = unquote(u.username)
+        proxy["password"] = unquote(u.password or "")
+    return proxy

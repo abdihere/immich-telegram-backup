@@ -1,8 +1,7 @@
 # Design
 
-This document describes where the project is going. The current code (`backup.py`) still uses
-an older design that bundles chunks into packs; it is being replaced step by step, as listed under
-[Roadmap](#roadmap).
+This document describes where the project is going. Step 1 of the [Roadmap](#roadmap) is
+implemented; the rest is planned.
 
 ## Goals
 
@@ -29,7 +28,8 @@ One long-running container. It contains:
 
 It talks to Immich only through Immich's HTTP API with a scoped API key: no database password,
 no `pg_dump`, no Docker socket. It needs these permissions: `job.create` (to start a database
-dump), `maintenance` (to list dumps and read integrity reports) and `notification.create`.
+dump), `maintenance` (to list dumps and read integrity reports), `queue.read` (to see when the dump
+is done) and, for notifications, `notification.create`.
 
 The container's life is separate from Immich's. It keeps running when Immich is stopped, so the
 web UI and bot stay available, and an upload that started while Immich was running can finish
@@ -48,7 +48,8 @@ modification time, SHA-256 and SHA-1 at that moment. Making one:
 1. Check that Immich answers and the library is mounted.
 2. Ask Immich for a fresh dump (`POST /api/jobs` with `backup-database`) and wait until it shows
    up in `GET /api/admin/database-backups`. Immich writes it in its own format, so Immich's
-   *Restore from backup* screen lists it.
+   *Restore from backup* screen lists it. The dump is copied into the tool's state at once, so the
+   snapshot survives Immich pruning its old dumps before a long upload finishes.
 3. Scan the library *after* the dump. Immich writes an asset's file before it adds the database
    row, so every asset in the dump is on disk. Files added later are harmless extras.
 4. Upload the dump and every file whose content is not in the channel yet.
@@ -76,7 +77,9 @@ snapshot and then stops Immich.
 ## Storage in Telegram
 
 Each file is one message, stored once per content (by SHA-256), however many paths or snapshots
-refer to it. Files above 2 GB are split into numbered parts. Telegram limits how many messages a
+refer to it. Files above 1 GiB are split into parts (Telegram allows bots 2 GB per file;
+smaller parts lose less when an upload is interrupted). Each part is recorded as soon as it is
+uploaded, so an interrupted upload continues with the next part. Telegram limits how many messages a
 bot may send to a channel (about 20 a minute), which matters only for many small files; the upload
 speed of the connection is usually the real limit. Uploads can run in parallel (1 to 3) and can be
 capped in speed.
@@ -97,8 +100,9 @@ metadata.
 
 A key is derived from the passphrase with scrypt and a random salt stored in the index. Files are
 encrypted with AES-256-GCM in independent segments, so large files can be streamed and partly
-restored. The exact format will be specified in `docs/FORMAT.md`, so that a backup can be decrypted
-without this tool.
+restored. The format is described at the top of
+[`immich_telegram_backup/crypto.py`](../immich_telegram_backup/crypto.py); a full specification in
+`docs/FORMAT.md` will follow, so that a backup can be decrypted without this tool.
 
 ### Index
 
@@ -166,7 +170,7 @@ LAN, which requires a password; it refuses to start without one. HTTPS is left t
 ## Roadmap
 
 1. Core: settings, Immich API client, snapshots, one message per file in both modes, the index,
-   resume, restore from the CLI.
+   resume, restore from the CLI. **Done.**
 2. Notifications: Telegram bot and Immich.
 3. Retention: prune, mass-deletion guard, verify.
 4. Heal.

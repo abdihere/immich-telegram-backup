@@ -1,105 +1,118 @@
 # Immich backup to Telegram
 
-> **Work in progress.** This README describes the current version. A redesign with consistent
-> snapshots, one message per file, a web UI, bot commands and Immich notifications is under way;
+Consistent, encrypted backups of an [Immich](https://immich.app) server in a private Telegram
+channel. Each backup is a snapshot: a fresh database dump made by Immich plus every photo and
+video, so a whole gallery can be rebuilt from the channel and a passphrase.
+
+> **Work in progress.** The core works: snapshots, uploads, resuming and restoring. Telegram bot
+> commands, Immich notifications, retention, healing a damaged library and a web UI are planned;
 > see [docs/DESIGN.md](docs/DESIGN.md).
 
-Encrypted, incremental backups of Immich in a private Telegram channel. Made for an
-Immich that is started and stopped by hand: stopping it dumps the database, then uploads
-whatever is new.
-
-Telegram is not a backup service and can remove channels or accounts. Keep a second copy
+Telegram is not a backup service and can remove channels or accounts. Keep another copy
 elsewhere.
+
+## How it works
+
+1. Immich dumps its database (through its API), and the dump is kept.
+2. The library is scanned: `library`, `upload` and `profile` under Immich's `UPLOAD_LOCATION`.
+   Immich writes a file before its database row, so everything in the dump is on disk.
+3. The dump and every file whose content is not in the channel yet are uploaded, one message per
+   file. Identical files are stored once; files over 1 GiB are split into parts.
+4. An index (SQLite, encrypted) of every snapshot is uploaded and pinned. A new machine recovers
+   from it.
+
+Uploads resume where they stopped, file by file. Older snapshots stay restorable, so a photo
+deleted from Immich can still be restored from a snapshot made before.
+
+Two modes, chosen at the first backup:
+
+- **encrypted** (default): photos and videos are encrypted (AES-256-GCM, key derived from your
+  passphrase with scrypt) and get random names.
+- **plain**: photos and videos keep their names and can be viewed in the channel, by anyone who
+  can see it, and by Telegram.
+
+The database dump and the index are always encrypted.
 
 ## Setup
 
-1. **API ID:** sign in at <https://my.telegram.org>, open *API development tools*, create an app.
+You need Docker (or Podman with `ENGINE=podman`) on the machine that runs Immich.
+
+1. **Telegram API ID:** sign in at <https://my.telegram.org>, open *API development tools* and
+   create an app. Note the API ID and hash.
 2. **Bot:** send `/newbot` to [@BotFather](https://t.me/BotFather) and copy the token.
-3. **Channel:** create a *private* channel and add the bot as an administrator that can post,
-   edit and delete messages.
-4. **Channel ID:** post a message there and copy its link. For `https://t.me/c/1234567890/5`
-   the ID is `-1001234567890`.
-5. Fill in the settings:
+3. **Channel:** create a *private* channel. Add the bot as an administrator that can post,
+   edit, delete and pin messages.
+4. **Channel ID:** open the channel in <https://web.telegram.org/a/>; the address ends in the ID,
+   such as `#-1001234567890`. Or copy a post's link: for `https://t.me/c/1234567890/5` the ID is
+   `-1001234567890`.
+5. **Immich API key:** in Immich, *Account Settings → API Keys → New API Key*, with the
+   permissions `job.create`, `maintenance` and `queue.read`. Use an admin account.
+6. **Settings:**
 
    ```bash
    cp .env.example .env && chmod 600 .env
    ```
 
-   If Telegram needs a proxy, set `TG_PROXY`, e.g. `socks5h://127.0.0.1:10808`. The container
-   then uses the host network, so a proxy on the host's 127.0.0.1 works.
+   Fill it in. If Telegram needs a proxy, set `TG_PROXY`, e.g. `socks5h://127.0.0.1:1080`.
 
-6. Test the connection:
+7. **Test:**
 
    ```bash
    ./immich-backup check
    ```
 
-   The first run on each machine asks you to post any message in the channel: a bot only learns
-   a private channel's access hash from a post there. It is kept in `state/channel.json`.
+   The first run on a machine asks you to post any message in the channel: a bot learns a private
+   channel's access hash only from a post there.
 
-7. Point the alias at the script in your NixOS or Home Manager config, with your real path:
-
-   ```nix
-   immich_down = "/path/to/immich-telegram-backup/immich-backup stop";
-   ```
-
-Save the passphrase, API ID and hash, bot token and channel ID in a password manager. You
-need all of them to restore on a new machine.
+Keep the passphrase, API ID and hash, bot token and channel ID in a password manager. You need all
+of them to restore on a new machine.
 
 ## Use
 
 | Command | What it does |
 | --- | --- |
-| `immich-backup stop` | Dump the database, stop Immich, upload in the background |
-| `immich-backup` | Back up without stopping; also works while Immich is off |
-| `immich-backup background` | Like `stop` but Immich keeps running; for long uploads |
-| `immich-backup verify` | Check every bundle still exists and test-decrypt one |
-| `immich-backup verify --repair` | Also re-upload lost files on the next run |
-| `immich-backup restore DIR` | Restore everything into DIR, never overwriting files |
-| `immich-backup restore DIR --path upload/` | Restore only paths that start like this |
-| `immich-backup build` | Rebuild the image after changing the code |
+| `immich-backup` | Make a snapshot and upload it |
+| `immich-backup snapshot` | Only make the snapshot (seconds to minutes); upload it later |
+| `immich-backup upload` | Upload unfinished snapshots; also continues an interrupted upload |
+| `immich-backup status` | List snapshots and what is uploaded |
+| `immich-backup restore DIR` | Restore the newest snapshot into DIR |
+| `immich-backup background` | Snapshot, then upload in a systemd user unit |
+| `immich-backup stop` | Snapshot, stop Immich's systemd user unit (`IMMICH_UNIT`), then upload in the background |
 
-Problems are posted to the channel. The upload log:
+Immich has to be running for a snapshot; uploading and restoring do not need it. The first upload
+of a large library can take days: it can be interrupted at any time and continues with
+`immich-backup upload`. Each upload needs free space in `state/` for one part (up to 1 GiB).
+
+## Restore
 
 ```bash
-journalctl --user -u immich-telegram-upload
+./immich-backup restore DIR                          # newest snapshot
+./immich-backup restore DIR --snapshot 3             # an older one (see `status`)
+./immich-backup restore DIR --path upload/USER_ID/   # only some files
+./immich-backup restore DIR --index MESSAGE_ID       # from an older index message
 ```
 
-Stopping Immich any other way (`systemctl --user stop immich`, shutting down) skips the backup.
-Wait for the upload to finish before unmounting the disk.
+A restore never overwrites a different file, checks every file's checksum, and continues where it
+stopped when run again. Without a local index (a new machine) it uses the pinned index.
 
-## Restore Immich
+To rebuild a whole Immich:
 
 1. Put this folder and a filled-in `.env` on the new machine.
-2. Run `./immich-backup restore DIR`, where DIR is the new, empty `UPLOAD_LOCATION`. Post a
-   message in the channel when it asks.
-3. Recreate the folders that are not backed up, with the marker files Immich checks for:
+2. Run `./immich-backup restore DIR`, where DIR is the new, empty `UPLOAD_LOCATION`. It also
+   writes the snapshot's database dump into `DIR/backups` and creates the marker files Immich
+   checks for.
+3. Start a fresh Immich, choose **Restore from backup** on the welcome screen and pick that dump.
+4. Run the thumbnail and transcoding jobs for all assets.
 
-   ```bash
-   cd DIR && mkdir -p thumbs encoded-video library profile && touch {thumbs,encoded-video,library,profile,upload,backups}/.immich
-   ```
+## Development
 
-4. Start a fresh Immich, choose **Restore from backup** on the welcome screen and pick the
-   newest dump. Versions before 2.5 need the
-   [command line restore](https://docs.immich.app/administration/backup-and-restore/).
-5. Run the thumbnail and transcoding jobs for all assets.
+```bash
+pip install -r requirements.txt
+python -m unittest discover -s tests -t .
+shellcheck immich-backup
+```
 
-To go back to an earlier state, copy the link of an older `index-*.bin` message in the
-channel. Its last number is the ID for `--index`.
-
-## Good to know
-
-- Covered: `library`, `upload`, `profile`, `backups`. Not covered: external libraries, and
-  thumbnails and transcodes, which Immich regenerates.
-- Each upload needs about 512 MB free for the bundle in `state/` (`PACK_SIZE_MB`).
-- Restoring one photo downloads its whole bundle.
-- An interrupted run continues where it stopped: run `immich-backup` again. At most one
-  unfinished bundle is uploaded twice, even in the middle of a large video.
-- The container runs as your user. Files it cannot read are skipped and reported.
-- Photos deleted from Immich stay in the channel.
-- If `state/` is lost, the next run recovers it from the pinned index. Leave that pin alone.
-
-Tests: `python -m unittest`
+The tests run the real backup and restore code against a fake channel and a fake Immich server.
 
 ## License
 

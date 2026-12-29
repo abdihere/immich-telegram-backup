@@ -1,117 +1,88 @@
 #!/usr/bin/env bash
-# immich-backup                 dump the database if Immich is running, then upload
-# immich-backup stop            dump, stop Immich, then upload in the background
-# immich-backup background      dump, then upload in the background; Immich keeps running
-# immich-backup check           test the Telegram setup
-# immich-backup verify [--repair]
-# immich-backup restore DIR [--path PREFIX] [--index MESSAGE_ID]
-# immich-backup build           rebuild the container image
+# immich-backup [backup]        snapshot (database dump + file list), then upload it
+# immich-backup snapshot        only the snapshot; upload it later
+# immich-backup upload          upload unfinished snapshots
+# immich-backup status          list snapshots
+# immich-backup check           test the Telegram and Immich settings
+# immich-backup restore DIR [--snapshot ID] [--path PREFIX] [--index MESSAGE_ID]
+# immich-backup background      snapshot, then upload in a systemd user unit
+# immich-backup stop            snapshot, stop Immich's systemd user unit, then upload in the background
+#
+# Runs the container with Docker (or ENGINE=podman) on the host network, so it reaches Immich
+# and a proxy on localhost. `background` and `stop` need systemd; IMMICH_UNIT names Immich's
+# user unit (default: immich).
 set -euo pipefail
 
 DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 ENGINE=${ENGINE:-docker}
 UNIT=${IMMICH_UNIT:-immich}
-PG=${IMMICH_PG_CONTAINER:-immich_postgres}
-SERVER=${IMMICH_SERVER_CONTAINER:-immich_server}
 UPLOAD_UNIT=immich-telegram-upload
 IMAGE=immich-telegram-backup
-KEEP_DUMPS=14  # local copies of the dumps made here; uploaded ones stay in Telegram
 
 die() { echo "immich-backup: $*" >&2; exit 1; }
 
 [ -f "$DIR/.env" ] || die "create $DIR/.env first (copy .env.example)"
 UPLOAD_LOCATION=$(sed -n 's/^UPLOAD_LOCATION=//p' "$DIR/.env")
+[ -n "$UPLOAD_LOCATION" ] || die "set UPLOAD_LOCATION in $DIR/.env"
 
-build() { "$ENGINE" build -t "$IMAGE" "$DIR"; }
-
-# tool [--mount SPEC] command...
-tool() {
+# run [--mount SPEC]... command...
+run() {
   local opts=()
-  if [ "$1" = --mount ]; then opts=("$1" "$2"); shift 2; fi
-  # A proxy on the host's 127.0.0.1 is only reachable from the host's network
-  if grep -q '^TG_PROXY=.' "$DIR/.env"; then opts+=(--network host); fi
-  "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1 || build
+  while [ "${1:-}" = --mount ]; do opts+=("$1" "$2"); shift 2; done
+  # Cached, so this takes a second; it keeps the image in step with the code.
+  "$ENGINE" build -q -t "$IMAGE" "$DIR" >/dev/null
   mkdir -p "$DIR/state"
-  # As the calling user, so state/ and restored files are not owned by root.
-  # Immich's files are world-readable; unreadable ones are skipped and reported.
-  "$ENGINE" run --rm --init --user "$(id -u):$(id -g)" --env-file "$DIR/.env" \
-    --mount "type=bind,source=$DIR/state,target=/state" "${opts[@]}" "$IMAGE" "$@"
-}
-
-upload() {
-  # --mount, unlike -v, fails instead of creating the folder when the disk is not mounted
-  tool --mount "type=bind,source=$UPLOAD_LOCATION,target=/source,readonly" run
+  # As the calling user, so state/ and restored files are not owned by root. Immich's
+  # files are world-readable; unreadable ones are left out and reported. --mount, unlike
+  # -v, fails instead of creating the folder when the disk is not mounted.
+  "$ENGINE" run --rm --init --network host --user "$(id -u):$(id -g)" --env-file "$DIR/.env" \
+    --mount "type=bind,source=$DIR/state,target=/state" \
+    --mount "type=bind,source=$UPLOAD_LOCATION,target=/library,readonly" \
+    "${opts[@]}" "$IMAGE" "$@"
 }
 
 running() { systemctl --user is-active --quiet "$UNIT"; }
 
-dump() {
-  local folder version pg name
-  echo "Dumping the Immich database..."
-  # shellcheck disable=SC2016
-  folder=$("$ENGINE" exec "$SERVER" sh -c \
-    'for d in "${IMMICH_MEDIA_LOCATION:-/data}" /data /usr/src/app/upload; do
-       [ -d "$d/backups" ] && echo "$d/backups" && exit; done; exit 1') \
-    || die "cannot find Immich's backups folder in container $SERVER"
-  # shellcheck disable=SC2016
-  version=$("$ENGINE" exec "$SERVER" node -e \
-    'fetch(`http://localhost:${process.env.IMMICH_PORT || 2283}/api/server/version`)
-       .then(r => r.json()).then(v => console.log(`${v.major}.${v.minor}.${v.patch}`))' 2>/dev/null) || true
-  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Immich is not answering yet; try again in a moment"
-  # shellcheck disable=SC2016
-  pg=$("$ENGINE" exec "$PG" sh -c 'echo "$PG_VERSION"') || die "cannot reach the database container $PG"
-  pg=${pg%%-*}
-  # Immich's own naming scheme, so its web restore lists these dumps too
-  name="$folder/immich-db-backup-$(date +%Y%m%dT%H%M%S)-v$version-pg$pg.tg.sql.gz"
-  # shellcheck disable=SC2016
-  "$ENGINE" exec "$PG" sh -c \
-    'pg_dump --clean --if-exists --username="${POSTGRES_USER:-postgres}" --dbname="${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"' \
-    | gzip | "$ENGINE" exec -i "$SERVER" sh -c 'cat > "$1"' sh "$name.tmp" \
-    || die "the database dump failed; nothing was stopped or uploaded"
-  # Only a complete dump gets its final name. Then prune old dumps made by this script.
-  # shellcheck disable=SC2016
-  "$ENGINE" exec "$SERVER" sh -c \
-    'mv "$1.tmp" "$1" && ls -1 "$2"/immich-db-backup-*.tg.sql.gz | sort -r | tail -n +"$3" | xargs -r rm --' \
-    sh "$name" "$folder" "$((KEEP_DUMPS + 1))" || die "could not save the database dump"
+upload_in_background() {
+  if systemctl --user is-active --quiet "$UPLOAD_UNIT"; then
+    echo "An upload is already running; it will upload the new snapshot too."
+    touch "$DIR/state/.pending"
+    return
+  fi
+  local env_opts=(--setenv="PATH=$PATH" --setenv="ENGINE=$ENGINE")
+  if [ -n "${DOCKER_HOST:-}" ]; then env_opts+=(--setenv="DOCKER_HOST=$DOCKER_HOST"); fi
+  systemd-run --user --collect --quiet --unit="$UPLOAD_UNIT" "${env_opts[@]}" \
+    "$BASH" "$DIR/immich-backup" _upload_loop
+  echo "Uploading in the background. Follow it with: journalctl --user -fu $UPLOAD_UNIT"
 }
 
-case "${1:-run}" in
-  run)
-    if running; then dump; else echo "Immich is off, uploading the existing files and dumps."; fi
-    upload ;;
-  stop|background)
+case "${1:-backup}" in
+  backup|snapshot|upload|status|check) run "${1:-backup}" ;;
+  restore)
+    [ $# -ge 2 ] || die "usage: immich-backup restore DIR [--snapshot ID] [--path PREFIX] [--index MESSAGE_ID]"
+    mkdir -p "$2"
+    target=$(cd "$2" && pwd)
+    shift 2
+    run --mount "type=bind,source=$target,target=/restore" restore /restore "$@" ;;
+  background|stop)
     if running; then
-      dump
+      run snapshot
       if [ "$1" = stop ]; then
         systemctl --user stop "$UNIT"
         echo "Immich stopped."
       fi
+    else
+      echo "Immich is not running, so no new snapshot; uploading unfinished ones."
     fi
-    touch "$DIR/.pending"
-    if systemctl --user is-active --quiet "$UPLOAD_UNIT"; then
-      echo "An upload is already running; it will pick up these changes when it finishes."
-      exit
-    fi
-    env_opts=(--setenv="PATH=$PATH" --setenv="ENGINE=$ENGINE")
-    if [ -n "${DOCKER_HOST:-}" ]; then env_opts+=(--setenv="DOCKER_HOST=$DOCKER_HOST"); fi
-    systemd-run --user --collect --quiet --unit="$UPLOAD_UNIT" "${env_opts[@]}" \
-      "$BASH" "$DIR/immich-backup" _background
-    echo "Uploading in the background. Follow it with: journalctl --user -fu $UPLOAD_UNIT" ;;
-  _background)
-    while [ -e "$DIR/.pending" ]; do
-      rm "$DIR/.pending"
-      if ! upload; then
-        notify-send -u critical "Immich backup" "Problem during backup: journalctl --user -u $UPLOAD_UNIT" || true
-        exit 1
-      fi
+    upload_in_background ;;
+  _upload_loop)
+    while :; do
+      rm -f "$DIR/state/.pending"
+      rc=0
+      run upload || rc=$?
+      [ "$rc" = 0 ] || [ "$rc" = 2 ] || exit "$rc"  # 2: finished with warnings
+      [ -e "$DIR/state/.pending" ] || break
     done ;;
-  restore)
-    [ $# -ge 2 ] || die "usage: immich-backup restore DIR [--path PREFIX] [--index MESSAGE_ID]"
-    mkdir -p "$2"
-    target=$(cd "$2" && pwd)
-    shift 2
-    tool --mount "type=bind,source=$target,target=/restore" restore /restore "$@" ;;
-  check|verify) tool "$@" ;;
-  build) build ;;
+  build) "$ENGINE" build -t "$IMAGE" "$DIR" ;;
   *) sed -n '2,9s/^# //p' "${BASH_SOURCE[0]}"; exit 1 ;;
 esac
