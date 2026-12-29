@@ -1,5 +1,9 @@
 # Immich backup to Telegram
 
+> **Work in progress.** This README describes the current version. A redesign with consistent
+> snapshots, one message per file, a web UI, bot commands and Immich notifications is under way;
+> see [docs/DESIGN.md](docs/DESIGN.md).
+
 Encrypted, incremental backups of Immich in a private Telegram channel. Made for an
 Immich that is started and stopped by hand: stopping it dumps the database, then uploads
 whatever is new.
@@ -96,3 +100,7 @@ channel. Its last number is the ID for `--index`.
 - If `state/` is lost, the next run recovers it from the pinned index. Leave that pin alone.
 
 Tests: `python -m unittest`
+
+## License
+
+[GNU Affero General Public License v3.0](LICENSE)

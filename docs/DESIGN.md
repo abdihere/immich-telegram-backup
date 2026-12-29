@@ -1,0 +1,174 @@
+# Design
+
+This document describes where the project is going. The current code (`backup.py`) still uses
+an older design that bundles chunks into packs; it is being replaced step by step, as listed under
+[Roadmap](#roadmap).
+
+## Goals
+
+- Back up an Immich server to a private Telegram channel, so that the channel plus a passphrase
+  are enough to rebuild the whole gallery.
+- Every backup is consistent with a database dump taken at the same time.
+- Work for servers that are not always on: manual backups are the main path, automatic ones are
+  optional.
+- Go both ways: rebuild a gallery from scratch, or heal a damaged library in place.
+- Three ways to interact: a web UI, a Telegram bot and Immich's own notifications.
+
+Telegram is not a backup service and can remove channels or accounts. This tool should be one
+copy of several, not the only one.
+
+## Overview
+
+One long-running container. It contains:
+
+- a job runner that makes snapshots, uploads files, prunes, verifies, restores and heals;
+- a Telegram client ([Telethon](https://github.com/LonamiWebs/Telethon), with a bot token over
+  MTProto, which allows 2 GB files instead of the Bot API's 50 MB) that uploads to the channel and
+  answers bot commands;
+- a small web server for the UI.
+
+It talks to Immich only through Immich's HTTP API with a scoped API key: no database password,
+no `pg_dump`, no Docker socket. It needs these permissions: `job.create` (to start a database
+dump), `maintenance` (to list dumps and read integrity reports) and `notification.create`.
+
+The container's life is separate from Immich's. It keeps running when Immich is stopped, so the
+web UI and bot stay available, and an upload that started while Immich was running can finish
+after Immich stops. Its state lives in its own volume, not on the photo disk.
+
+The library is mounted read-only, with `rslave` propagation so that the disk can still be
+unmounted while the tool is idle. If the library disappears during a run, the run pauses and
+resumes when it comes back. Restore and heal write to the library, so they are only available
+when `LIBRARY_WRITABLE=true` and the library is mounted read-write.
+
+## Snapshots
+
+A snapshot is one database dump plus a manifest: every backed-up path with its size,
+modification time, SHA-256 and SHA-1 at that moment. Making one:
+
+1. Check that Immich answers and the library is mounted.
+2. Ask Immich for a fresh dump (`POST /api/jobs` with `backup-database`) and wait until it shows
+   up in `GET /api/admin/database-backups`. Immich writes it in its own format, so Immich's
+   *Restore from backup* screen lists it.
+3. Scan the library *after* the dump. Immich writes an asset's file before it adds the database
+   row, so every asset in the dump is on disk. Files added later are harmless extras.
+4. Upload the dump and every file whose content is not in the channel yet.
+5. Mark the snapshot complete once everything in it is in the channel, publish the index, and
+   notify.
+
+An interrupted snapshot stays incomplete and resumes when the library and network are back. A
+newer snapshot replaces an incomplete one, because it covers everything the older one had.
+
+Backed up: `library`, `upload`, `profile` and the snapshot's dump. Not backed up: thumbnails and
+transcoded videos, which Immich regenerates, and external libraries.
+
+### Triggers
+
+All three can be used together:
+
+- manual: web UI, bot command or CLI;
+- when Immich comes up and the newest complete snapshot is older than a set number of days;
+- daily at a set time, while Immich is running.
+
+If a backup is requested while Immich is off, the tool says so and can queue it for when Immich
+starts. It never starts or stops Immich itself; `contrib/` has an example script that makes a
+snapshot and then stops Immich.
+
+## Storage in Telegram
+
+Each file is one message, stored once per content (by SHA-256), however many paths or snapshots
+refer to it. Files above 2 GB are split into numbered parts. Telegram limits how many messages a
+bot may send to a channel (about 20 a minute), which matters only for many small files; the upload
+speed of the connection is usually the real limit. Uploads can run in parallel (1 to 3) and can be
+capped in speed.
+
+Two modes, chosen per installation at the first backup and recorded in the index. Changing mode
+later means uploading everything again.
+
+| | Encrypted (default) | Plain |
+| --- | --- | --- |
+| Photos and videos | Encrypted, random message names | Original file names, path in the caption, previews in Telegram |
+| Database dump and index | Encrypted | Encrypted |
+| Who can see the photos | Only someone with the passphrase | Anyone with access to the channel, and Telegram |
+
+The dump and the index are always encrypted: the dump contains every user account and all
+metadata.
+
+### Encryption
+
+A key is derived from the passphrase with scrypt and a random salt stored in the index. Files are
+encrypted with AES-256-GCM in independent segments, so large files can be streamed and partly
+restored. The exact format will be specified in `docs/FORMAT.md`, so that a backup can be decrypted
+without this tool.
+
+### Index
+
+A SQLite database: stored contents (hash to messages), snapshots and their manifests, and
+settings such as the mode and the salt. After every snapshot, and regularly during long ones, it is
+encrypted, uploaded and pinned in the channel. A new machine recovers its state from the pinned
+message; older index messages allow going back further.
+
+## Deleted files and retention
+
+A file deleted from Immich drops out of the next snapshot, but older snapshots still refer to it,
+so it stays restorable from them. Immich's trash adds a grace period: trashed assets stay on disk
+and keep being backed up.
+
+Retention decides which snapshots to keep. The default is to keep all of them. It can be set like
+restic or borg: keep the last N, and one per day, week and month for a number of each. A stored
+file that no kept snapshot refers to is an orphan; prune deletes its messages. Prune shows what it
+would delete before it does, and reports what it deleted.
+
+Mass-deletion guard: if a new snapshot lacks more than a set share of the files of the one before
+(a half-mounted disk, an accident, ransomware), it is flagged, pruning stops, and the owner is
+notified until they confirm.
+
+## Restore and heal
+
+### Rebuild from scratch
+
+1. Start the tool with the same settings. It recovers its index from the pinned message.
+2. Pick a snapshot. Its files are restored into an empty `UPLOAD_LOCATION`, with every hash
+   checked, resuming if interrupted, and with the marker folders Immich checks for.
+3. Restore the database from the snapshot's dump with Immich's *Restore from backup* (later
+   possibly automated through Immich's maintenance API).
+4. The tool starts Immich's thumbnail and transcoding jobs.
+
+### Heal a damaged library
+
+While Immich keeps running:
+
+- What is damaged comes from Immich's integrity reports (`missing_file`, `checksum_mismatch`) and
+  from comparing the library with the newest manifest.
+- The good copy is found by SHA-1, the checksum Immich keeps for every asset, so it is found even
+  if the asset's path has changed since.
+- First a preview, then apply. A damaged file is moved to a quarantine folder, never overwritten
+  or deleted.
+- Untracked files (on disk but unknown to Immich) are only reported.
+- A damaged database is fixed by restoring a snapshot's dump; files are not touched.
+
+### Verify
+
+Checks that every message still exists in the channel, downloads a random sample and checks its
+hash. Content missing from the channel but still on disk is uploaded again by the next snapshot.
+
+## Interaction
+
+| | What it does |
+| --- | --- |
+| Web UI | Status, live progress (speed, time left), snapshots, *Back up now*, pause and resume, verify, prune preview, restore and heal, log |
+| Telegram bot | Direct messages to the owner on start, finish and failure; commands `/status`, `/backup`, `/pause`, `/resume`, `/verify`; obeys only the owner's Telegram user ID |
+| Immich notifications | Snapshot complete or failed, and warnings such as an old last snapshot or a flagged mass deletion |
+| CLI | The same actions, run inside the container |
+
+The web UI listens on 127.0.0.1 by default. To reach it from other devices it can listen on the
+LAN, which requires a password; it refuses to start without one. HTTPS is left to a reverse proxy.
+
+## Roadmap
+
+1. Core: settings, Immich API client, snapshots, one message per file in both modes, the index,
+   resume, restore from the CLI.
+2. Notifications: Telegram bot and Immich.
+3. Retention: prune, mass-deletion guard, verify.
+4. Heal.
+5. Web UI.
+6. Publishing: Compose examples, CI, container image for amd64 and arm64, setup and restore guides.
