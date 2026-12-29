@@ -88,6 +88,7 @@ channel. Its last number is the ID for `--index`.
   thumbnails and transcodes, which Immich regenerates.
 - Each upload needs about 512 MB free for the bundle in `state/` (`PACK_SIZE_MB`).
 - Restoring one photo downloads its whole bundle.
+- The container runs as your user. Files it cannot read are skipped and reported.
 - Photos deleted from Immich stay in the channel.
 - If `state/` is lost, the next run recovers it from the pinned index. Leave that pin alone.
 

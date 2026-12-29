@@ -31,7 +31,9 @@ tool() {
   if grep -q '^TG_PROXY=.' "$DIR/.env"; then opts+=(--network host); fi
   "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1 || build
   mkdir -p "$DIR/state"
-  "$ENGINE" run --rm --init --env-file "$DIR/.env" \
+  # As the calling user, so state/ and restored files are not owned by root.
+  # Immich's files are world-readable; unreadable ones are skipped and reported.
+  "$ENGINE" run --rm --init --user "$(id -u):$(id -g)" --env-file "$DIR/.env" \
     --mount "type=bind,source=$DIR/state,target=/state" "${opts[@]}" "$IMAGE" "$@"
 }
 
