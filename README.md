@@ -21,11 +21,17 @@ elsewhere.
    cp .env.example .env && chmod 600 .env
    ```
 
+   If Telegram needs a proxy, set `TG_PROXY`, e.g. `socks5h://127.0.0.1:10808`. The container
+   then uses the host network, so a proxy on the host's 127.0.0.1 works.
+
 6. Test the connection:
 
    ```bash
    ./immich-backup check
    ```
+
+   The first run on each machine asks you to post any message in the channel: a bot only learns
+   a private channel's access hash from a post there. It is kept in `state/channel.json`.
 
 7. Point the alias at the script in your NixOS or Home Manager config, with your real path:
 
@@ -60,7 +66,8 @@ Wait for the upload to finish before unmounting the disk.
 ## Restore Immich
 
 1. Put this folder and a filled-in `.env` on the new machine.
-2. Run `./immich-backup restore DIR`, where DIR is the new, empty `UPLOAD_LOCATION`.
+2. Run `./immich-backup restore DIR`, where DIR is the new, empty `UPLOAD_LOCATION`. Post a
+   message in the channel when it asks.
 3. Recreate the folders that are not backed up, with the marker files Immich checks for:
 
    ```bash

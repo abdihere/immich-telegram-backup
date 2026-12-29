@@ -93,6 +93,7 @@ class Telegram:
         self.token = env("TG_BOT_TOKEN")
         self.chat = int(env("TG_CHAT_ID"))
         self.proxy = parse_proxy(os.environ.get("TG_PROXY", ""))
+        self.channel_file = state / "channel.json"
         self.session_file = state / "telegram.session"
         self.session = self.session_file.read_text() if self.session_file.exists() else ""
 
@@ -119,9 +120,47 @@ class Telegram:
                 self.session = client.session.save()
                 self.session_file.touch(mode=0o600)
                 self.session_file.write_text(self.session)
-            return await operation(client, await client.get_input_entity(self.chat))
+            return await operation(client, await self._channel(client))
         finally:
             await client.disconnect()
+
+    async def _channel(self, client, wait=600):
+        """The channel as an input peer. Telegram tells a bot a private channel's access hash
+        only in an update from that channel, so on a new machine wait for a post there."""
+        from telethon import events, utils
+        from telethon.tl.types import InputPeerChannel
+        channel_id, _ = utils.resolve_id(self.chat)
+        if self.channel_file.exists():
+            saved = json.loads(self.channel_file.read_text())
+            if saved.get("id") == channel_id:
+                return InputPeerChannel(channel_id, saved["access_hash"])
+        try:
+            peer = await client.get_input_entity(self.chat)
+        except ValueError:
+            seen = asyncio.get_running_loop().create_future()
+
+            async def on_update(update):
+                if seen.done():
+                    return
+                try:
+                    seen.set_result(await client.get_input_entity(self.chat))
+                except ValueError:
+                    pass
+
+            client.add_event_handler(on_update, events.Raw)
+            log.warning("The bot does not know channel %s yet. Post any message in it now "
+                        "(waiting %d minutes).", self.chat, wait // 60)
+            try:
+                peer = await asyncio.wait_for(seen, wait)
+            except asyncio.TimeoutError:
+                raise BackupError("no post from the channel arrived: check TG_CHAT_ID and that "
+                                  "the bot is an administrator there") from None
+            finally:
+                client.remove_event_handler(on_update)
+            log.info("Channel found; remembered in %s", self.channel_file)
+        self.channel_file.touch(mode=0o600)
+        self.channel_file.write_text(json.dumps({"id": channel_id, "access_hash": peer.access_hash}))
+        return peer
 
     def upload(self, path, name, caption=""):
         from telethon.tl.types import DocumentAttributeFilename
