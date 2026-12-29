@@ -3,14 +3,16 @@
 # immich-backup snapshot        only the snapshot; upload it later
 # immich-backup upload          upload unfinished snapshots
 # immich-backup status          list snapshots
-# immich-backup check           test the Telegram and Immich settings
+# immich-backup check           test the settings and send a test notification
 # immich-backup restore DIR [--snapshot ID] [--path PREFIX] [--index MESSAGE_ID]
-# immich-backup background      snapshot, then upload in a systemd user unit
+# immich-backup service start|stop|restart|logs|status
+#                               the long-running service: bot, automatic backups, resuming
+# immich-backup background      snapshot, then upload in the background
 # immich-backup stop            snapshot, stop Immich's systemd user unit, then upload in the background
 #
-# Runs the container with Docker (or ENGINE=podman) on the host network, so it reaches Immich
-# and a proxy on localhost. `background` and `stop` need systemd; IMMICH_UNIT names Immich's
-# user unit (default: immich).
+# While the service runs, backup, upload and background are handed to it. Without the service,
+# background and stop upload in a systemd user unit. IMMICH_UNIT names Immich's user unit
+# (default: immich); STATE_DIR the state folder (default: ~/.local/state/immich-telegram-backup).
 set -euo pipefail
 
 DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
@@ -18,6 +20,8 @@ ENGINE=${ENGINE:-docker}
 UNIT=${IMMICH_UNIT:-immich}
 UPLOAD_UNIT=immich-telegram-upload
 IMAGE=immich-telegram-backup
+SERVICE=immich-telegram-backup
+STATE_DIR=${STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/immich-telegram-backup}
 
 die() { echo "immich-backup: $*" >&2; exit 1; }
 
@@ -25,31 +29,68 @@ die() { echo "immich-backup: $*" >&2; exit 1; }
 UPLOAD_LOCATION=$(sed -n 's/^UPLOAD_LOCATION=//p' "$DIR/.env")
 [ -n "$UPLOAD_LOCATION" ] || die "set UPLOAD_LOCATION in $DIR/.env"
 
+# Earlier versions kept the state next to this script. Move it once nothing uses it.
+if [ -d "$DIR/state" ] && [ ! -e "$STATE_DIR" ]; then
+  touch "$DIR/state/lock"
+  flock -n "$DIR/state/lock" true || die "a job is running in $DIR/state; run this again when it is done"
+  mkdir -p "$(dirname "$STATE_DIR")"
+  mv "$DIR/state" "$STATE_DIR"
+  echo "Moved the state to $STATE_DIR"
+fi
+mkdir -p "$STATE_DIR/requests"
+
+# Mount the folder above the library's disk, read-only and with rslave propagation, so the
+# disk can be unmounted while the service runs and shows up again when it is remounted.
+library_args() {
+  local real mp src
+  real=$(realpath -m "$UPLOAD_LOCATION")
+  [ -d "$real" ] || die "$UPLOAD_LOCATION does not exist; is its disk mounted?"
+  mp=$(findmnt -n -o TARGET -T "$real")
+  src=$(dirname "$mp")
+  if [ "$mp" = / ]; then src=$real; elif [ "$src" = / ]; then src=$mp; fi
+  echo "--mount=type=bind,source=$src,target=/host$src,readonly,bind-propagation=rslave"
+  echo "--env=LIBRARY=/host$real"
+}
+
+common_args() {
+  library_args
+  echo "--network=host"
+  echo "--user=$(id -u):$(id -g)"
+  echo "--env-file=$DIR/.env"
+  echo "--mount=type=bind,source=$STATE_DIR,target=/state"
+  if [ -e /etc/localtime ]; then echo "--mount=type=bind,source=/etc/localtime,target=/etc/localtime,readonly"; fi
+}
+
+build() { "$ENGINE" build -q -t "$IMAGE" "$DIR" >/dev/null; }
+
 # run [--mount SPEC]... command...
 run() {
-  local opts=()
+  local opts=() args
   while [ "${1:-}" = --mount ]; do opts+=("$1" "$2"); shift 2; done
-  # Cached, so this takes a second; it keeps the image in step with the code.
-  "$ENGINE" build -q -t "$IMAGE" "$DIR" >/dev/null
-  mkdir -p "$DIR/state"
-  # As the calling user, so state/ and restored files are not owned by root. Immich's
-  # files are world-readable; unreadable ones are left out and reported. --mount, unlike
-  # -v, fails instead of creating the folder when the disk is not mounted.
-  "$ENGINE" run --rm --init --network host --user "$(id -u):$(id -g)" --env-file "$DIR/.env" \
-    --mount "type=bind,source=$DIR/state,target=/state" \
-    --mount "type=bind,source=$UPLOAD_LOCATION,target=/library,readonly" \
-    "${opts[@]}" "$IMAGE" "$@"
+  build  # cached, so this takes a second; it keeps the image in step with the code
+  mapfile -t args < <(common_args)
+  "$ENGINE" run --rm --init "${args[@]}" "${opts[@]}" "$IMAGE" "$@"
+}
+
+service_running() {
+  [ "$("$ENGINE" inspect -f '{{.State.Running}}' "$SERVICE" 2>/dev/null)" = true ]
+}
+
+ask_service() {
+  touch "$STATE_DIR/requests/$1"
+  echo "Asked the service to $1. Follow it with: immich-backup service logs (or /status in Telegram)"
 }
 
 running() { systemctl --user is-active --quiet "$UNIT"; }
 
 upload_in_background() {
+  if service_running; then ask_service upload; return; fi
   if systemctl --user is-active --quiet "$UPLOAD_UNIT"; then
     echo "An upload is already running; it will upload the new snapshot too."
-    touch "$DIR/state/.pending"
+    touch "$STATE_DIR/.pending"
     return
   fi
-  local env_opts=(--setenv="PATH=$PATH" --setenv="ENGINE=$ENGINE")
+  local env_opts=(--setenv="PATH=$PATH" --setenv="ENGINE=$ENGINE" --setenv="STATE_DIR=$STATE_DIR")
   if [ -n "${DOCKER_HOST:-}" ]; then env_opts+=(--setenv="DOCKER_HOST=$DOCKER_HOST"); fi
   systemd-run --user --collect --quiet --unit="$UPLOAD_UNIT" "${env_opts[@]}" \
     "$BASH" "$DIR/immich-backup" _upload_loop
@@ -57,7 +98,9 @@ upload_in_background() {
 }
 
 case "${1:-backup}" in
-  backup|snapshot|upload|status|check) run "${1:-backup}" ;;
+  backup|upload)
+    if service_running; then ask_service "${1:-backup}"; else run "${1:-backup}"; fi ;;
+  snapshot|status|check) run "$1" ;;
   restore)
     [ $# -ge 2 ] || die "usage: immich-backup restore DIR [--snapshot ID] [--path PREFIX] [--index MESSAGE_ID]"
     mkdir -p "$2"
@@ -65,8 +108,9 @@ case "${1:-backup}" in
     shift 2
     run --mount "type=bind,source=$target,target=/restore" restore /restore "$@" ;;
   background|stop)
+    if [ "$1" = background ] && service_running; then ask_service backup; exit; fi
     if running; then
-      run snapshot
+      run snapshot  # if the dump fails, this stops here and Immich keeps running
       if [ "$1" = stop ]; then
         systemctl --user stop "$UNIT"
         echo "Immich stopped."
@@ -77,12 +121,27 @@ case "${1:-backup}" in
     upload_in_background ;;
   _upload_loop)
     while :; do
-      rm -f "$DIR/state/.pending"
+      rm -f "$STATE_DIR/.pending"
       rc=0
       run upload || rc=$?
       [ "$rc" = 0 ] || [ "$rc" = 2 ] || exit "$rc"  # 2: finished with warnings
-      [ -e "$DIR/state/.pending" ] || break
+      [ -e "$STATE_DIR/.pending" ] || break
     done ;;
+  service)
+    case "${2:-status}" in
+      start)
+        service_running && die "the service is running already"
+        "$ENGINE" rm -f "$SERVICE" >/dev/null 2>&1 || true
+        build
+        mapfile -t args < <(common_args)
+        "$ENGINE" run -d --init --name "$SERVICE" --restart unless-stopped "${args[@]}" "$IMAGE" serve >/dev/null
+        echo "Service started. Follow it with: immich-backup service logs" ;;
+      stop) "$ENGINE" rm -f "$SERVICE" >/dev/null && echo "Service stopped." ;;
+      restart) "$0" service stop; "$0" service start ;;
+      logs) "$ENGINE" logs -f --tail 50 "$SERVICE" ;;
+      status) if service_running; then echo "The service is running."; else echo "The service is not running."; fi ;;
+      *) die "usage: immich-backup service start|stop|restart|logs|status" ;;
+    esac ;;
   build) "$ENGINE" build -t "$IMAGE" "$DIR" ;;
-  *) sed -n '2,9s/^# //p' "${BASH_SOURCE[0]}"; exit 1 ;;
+  *) sed -n '2,12s/^# //p' "${BASH_SOURCE[0]}"; exit 1 ;;
 esac

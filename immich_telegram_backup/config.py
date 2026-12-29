@@ -24,6 +24,13 @@ class Config:
     library: Path = Path("/library")
     state: Path = Path("/state")
     dump_timeout: int = 1800
+    owner_id: int = 0             # the Telegram user the bot obeys and messages
+    notify_telegram: bool = True
+    notify_immich: bool = True
+    auto_resume: bool = True      # service: continue unfinished uploads by itself
+    backup_after_days: int = 0    # service: back up when Immich comes up and the newest snapshot is older
+    daily_at: tuple | None = None  # service: (hour, minute) to back up every day while Immich runs
+    stale_warn_days: int = 14     # service: warn when the newest complete snapshot is older
 
     def require(self, *names):
         missing = [n for n in names if not getattr(self, n)]
@@ -47,6 +54,30 @@ def _int(env, name, default=0):
         raise BackupError(f"{name} must be a number, not {value!r}") from None
 
 
+def _bool(env, name, default):
+    value = env.get(name, "").strip().lower()
+    if not value:
+        return default
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise BackupError(f"{name} must be true or false, not {value!r}")
+
+
+def _time(env, name):
+    value = env.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        hour, minute = (int(x) for x in value.split(":"))
+        if 0 <= hour < 24 and 0 <= minute < 60:
+            return hour, minute
+    except ValueError:
+        pass
+    raise BackupError(f"{name} must be a time like 03:30, not {value!r}")
+
+
 def load(env=None):
     env = os.environ if env is None else env
     mode = env.get("BACKUP_MODE", "").strip().lower()
@@ -67,6 +98,13 @@ def load(env=None):
         library=Path(env.get("LIBRARY", "/library")),
         state=Path(env.get("STATE", "/state")),
         dump_timeout=_int(env, "DUMP_TIMEOUT", 1800),
+        owner_id=_int(env, "TG_OWNER_ID"),
+        notify_telegram=_bool(env, "NOTIFY_TELEGRAM", True),
+        notify_immich=_bool(env, "NOTIFY_IMMICH", True),
+        auto_resume=_bool(env, "AUTO_RESUME", True),
+        backup_after_days=_int(env, "AUTO_BACKUP_AFTER_DAYS"),
+        daily_at=_time(env, "AUTO_BACKUP_DAILY"),
+        stale_warn_days=_int(env, "STALE_WARN_DAYS", 14),
     )
 
 

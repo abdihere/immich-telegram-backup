@@ -16,6 +16,7 @@ class FakeTelegram:
         self.root, self.last, self.pin_id, self.fail_after = root, 0, None, None
         self.sent = 0       # bytes uploaded
         self.names = {}     # message id -> (file name, caption)
+        self.messages = []  # (peer, text) sent with send()
         root.mkdir()
 
     async def upload(self, path, name, caption="", progress=None):
@@ -46,6 +47,9 @@ class FakeTelegram:
     async def pin(self, msg_id):
         self.pin_id = msg_id
 
+    async def send(self, peer, text):
+        self.messages.append((peer, text))
+
     async def delete(self, ids):
         for i in ids:
             (self.root / str(i)).unlink(missing_ok=True)
@@ -61,6 +65,7 @@ class FakeImmich:
     def __init__(self, library, api_key="secret"):
         self.library, self.api_key = library, api_key
         self.dump_count, self.fail_dumps, self.requests = 0, False, []
+        self.down, self.notifications = False, []
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -77,6 +82,8 @@ class FakeImmich:
 
             def handle_any(self, method):
                 fake.requests.append((method, self.path))
+                if fake.down:
+                    return self.reply(503, {"message": "starting"})
                 if self.path == "/api/server/ping":
                     return self.reply(200, {"res": "pong"})
                 if self.headers.get("x-api-key") != fake.api_key:
@@ -90,6 +97,12 @@ class FakeImmich:
                     stats = dict.fromkeys(("active", "completed", "delayed", "waiting", "paused"), 0)
                     stats["failed"] = fake.dump_count if fake.fail_dumps else 0
                     return self.reply(200, {"name": "backupDatabase", "isPaused": False, "statistics": stats})
+                if method == "GET" and self.path == "/api/users/me":
+                    return self.reply(200, {"id": "user-1", "name": "Admin"})
+                if method == "POST" and self.path == "/api/admin/notifications":
+                    length = int(self.headers.get("Content-Length", 0))
+                    fake.notifications.append(json.loads(self.rfile.read(length)))
+                    return self.reply(201, {"id": "n1"})
                 if method == "POST" and self.path == "/api/jobs":
                     length = int(self.headers.get("Content-Length", 0))
                     body = json.loads(self.rfile.read(length))

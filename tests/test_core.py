@@ -18,7 +18,8 @@ from .fakes import FakeImmich, FakeTelegram
 PW = "correct horse"
 
 
-class CoreTest(unittest.TestCase):
+class CoreBase(unittest.TestCase):
+    """A library, a fake channel and a fake Immich; no tests of its own."""
     mode = "encrypted"
 
     def setUp(self):
@@ -56,10 +57,10 @@ class CoreTest(unittest.TestCase):
         db, key, mode = await open_state(self.config, self.tg)
         try:
             snap = await make_snapshot(self.config, db, self.immich)
-            warnings = await Uploader(self.config, db, key, mode, self.tg).run() if upload else []
+            results = await Uploader(self.config, db, key, mode, self.tg).run() if upload else []
         finally:
             db.close()
-        return snap, warnings
+        return snap, [w for r in results for w in r["warnings"]]
 
     def backup(self, upload=True):
         return self.run_async(self._backup(upload))
@@ -68,9 +69,10 @@ class CoreTest(unittest.TestCase):
         async def go():
             db, key, mode = await open_state(self.config, self.tg)
             try:
-                return await Uploader(self.config, db, key, mode, self.tg).run()
+                results = await Uploader(self.config, db, key, mode, self.tg).run()
             finally:
                 db.close()
+            return [w for r in results for w in r["warnings"]]
         return self.run_async(go())
 
     def restore(self, name="out", **kw):
@@ -93,8 +95,8 @@ class CoreTest(unittest.TestCase):
         self.addCleanup(db.close)
         return db
 
-    # ------------------------------------------------------------------ tests
 
+class CoreTest(CoreBase):
     def test_roundtrip_with_dump_and_markers(self):
         snap, warnings = self.backup()
         self.assertEqual(warnings, [])

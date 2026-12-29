@@ -11,12 +11,13 @@ RETRIES = 6  # waits of 15 s, 30 s, ... 8 min: about 16 minutes in all
 
 
 class Telegram:
-    """One connection for a whole run. Use as `async with Telegram(config) as tg:`."""
+    """One connection for a whole run. Use as `async with Telegram(config) as tg:`.
+    The service and one-off commands use separate sessions, so they can run at the same time."""
 
-    def __init__(self, config):
+    def __init__(self, config, session="telegram.session"):
         config.require_telegram()
         self.config = config
-        self.session_file = config.state / "telegram.session"
+        self.session_file = config.state / session
         self.channel_file = config.state / "channel.json"
         self.client = self.chat = None
 
@@ -28,6 +29,7 @@ class Telegram:
             StringSession(session), self.config.api_id, self.config.api_hash,
             proxy=self.config.proxy, flood_sleep_threshold=24 * 3600)
         await self._retry(lambda: self.client.start(bot_token=self.config.bot_token), "connecting")
+        self.client.parse_mode = None  # plain text: file names may contain * or _
         if not session:
             self.session_file.touch(mode=0o600)
             self.session_file.write_text(self.client.session.save())
@@ -120,6 +122,9 @@ class Telegram:
 
     async def pin(self, msg_id):
         await self._retry(lambda: self.client.pin_message(self.chat, msg_id, notify=False), "pinning")
+
+    async def send(self, peer, text):
+        await self._retry(lambda: self.client.send_message(peer, text, link_preview=False), "sending a message")
 
     async def delete(self, msg_ids):
         await self._retry(lambda: self.client.delete_messages(self.chat, list(msg_ids)), "deleting")

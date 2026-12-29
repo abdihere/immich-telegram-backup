@@ -4,9 +4,9 @@ Consistent, encrypted backups of an [Immich](https://immich.app) server in a pri
 channel. Each backup is a snapshot: a fresh database dump made by Immich plus every photo and
 video, so a whole gallery can be rebuilt from the channel and a passphrase.
 
-> **Work in progress.** The core works: snapshots, uploads, resuming and restoring. Telegram bot
-> commands, Immich notifications, retention, healing a damaged library and a web UI are planned;
-> see [docs/DESIGN.md](docs/DESIGN.md).
+> **Work in progress.** Working: snapshots, uploads, resuming, restoring, a Telegram bot,
+> notifications in Telegram and Immich, and automatic backups. Planned: retention, verifying,
+> healing a damaged library and a web UI; see [docs/DESIGN.md](docs/DESIGN.md).
 
 Telegram is not a backup service and can remove channels or accounts. Keep another copy
 elsewhere.
@@ -46,7 +46,8 @@ You need Docker (or Podman with `ENGINE=podman`) on the machine that runs Immich
    such as `#-1001234567890`. Or copy a post's link: for `https://t.me/c/1234567890/5` the ID is
    `-1001234567890`.
 5. **Immich API key:** in Immich, *Account Settings → API Keys → New API Key*, with the
-   permissions `job.create`, `maintenance` and `queue.read`. Use an admin account.
+   permissions `job.create`, `maintenance` and `queue.read`, and for notifications in Immich also
+   `user.read` and `notification.create`. Use an admin account.
 6. **Settings:**
 
    ```bash
@@ -64,6 +65,21 @@ You need Docker (or Podman with `ENGINE=podman`) on the machine that runs Immich
    The first run on a machine asks you to post any message in the channel: a bot learns a private
    channel's access hash only from a post there.
 
+8. **The bot** (optional, recommended): start the service, then talk to your bot.
+
+   ```bash
+   ./immich-backup service start
+   ```
+
+   1. In Telegram, open your bot (the link BotFather gave you, or search its user name) and send
+      `/start`. It answers with your Telegram user ID.
+   2. Put that number in `.env` as `TG_OWNER_ID` and restart the service:
+      `./immich-backup service restart`.
+   3. Send `/start` again. The bot now answers only you, and can message you: a bot may only
+      write to people who have written to it first.
+
+   `./immich-backup check` sends a test notification to Telegram and Immich.
+
 Keep the passphrase, API ID and hash, bot token and channel ID in a password manager. You need all
 of them to restore on a new machine.
 
@@ -76,12 +92,35 @@ of them to restore on a new machine.
 | `immich-backup upload` | Upload unfinished snapshots; also continues an interrupted upload |
 | `immich-backup status` | List snapshots and what is uploaded |
 | `immich-backup restore DIR` | Restore the newest snapshot into DIR |
-| `immich-backup background` | Snapshot, then upload in a systemd user unit |
+| `immich-backup check` | Test the settings and send a test notification |
+| `immich-backup service start` | Start the service (also `stop`, `restart`, `logs`, `status`) |
+| `immich-backup background` | Snapshot, then upload in the background |
 | `immich-backup stop` | Snapshot, stop Immich's systemd user unit (`IMMICH_UNIT`), then upload in the background |
 
 Immich has to be running for a snapshot; uploading and restoring do not need it. The first upload
 of a large library can take days: it can be interrupted at any time and continues with
-`immich-backup upload`. Each upload needs free space in `state/` for one part (up to 1 GiB).
+`immich-backup upload`, or by itself when the service runs. Each upload needs free space in the
+state folder (`~/.local/state/immich-telegram-backup`) for one part (up to 1 GiB).
+
+## The service and the bot
+
+`immich-backup service start` runs a container that keeps running, also across reboots, until
+`immich-backup service stop`. While it runs, `backup`, `upload` and `background` are handed to it.
+It:
+
+- answers the bot: `/status`, `/backup`, `/upload`, `/pause`, `/resume`, `/help`;
+- messages you, and puts a notification in Immich, when a backup finishes or fails, and when the
+  newest backup gets old (`STALE_WARN_DAYS`, 14 by default);
+- continues unfinished uploads by itself (`AUTO_RESUME`), also after the library's disk was
+  unmounted and mounted again;
+- backs up by itself if you set it to: when Immich starts and the newest snapshot is older than
+  `AUTO_BACKUP_AFTER_DAYS`, and every day at `AUTO_BACKUP_DAILY` while Immich runs.
+
+A backup requested while Immich is off (`/backup`) starts as soon as Immich is running. The
+service never starts or stops Immich itself.
+
+The disk holding the library can be unmounted while the service runs (when it is not uploading);
+the folder above the disk is mounted with propagation, so a remounted disk shows up again.
 
 ## Restore
 

@@ -6,11 +6,13 @@ import os
 import sys
 from pathlib import Path
 
-from . import BackupError, __version__
+from . import BackupError, __version__, jobs
 from . import config as configuration
-from .backup import Uploader, human, locked, make_snapshot, open_state
+from .backup import human, locked
 from .immich import Immich
+from .notify import Notifier, owner_peer
 from .restore import restore
+from .status import Status
 from .telegram import Telegram
 
 log = logging.getLogger("immich_telegram_backup")
@@ -46,33 +48,43 @@ async def check(config):
         await immich.call("GET", "/queues/backupDatabase")
         log.info("Immich works: %s answers and the API key has the needed permissions", config.immich_url)
     else:
+        immich = None
         log.warning("IMMICH_API_KEY is not set, so backups cannot ask Immich for a database dump")
+    if not config.owner_id:
+        log.warning("TG_OWNER_ID is not set, so the bot sends no messages; see the setup guide")
+    elif owner_peer(config) is None:
+        log.warning("The bot cannot message you yet: start the service and send /start to the bot")
+    async with Telegram(config) as tg:
+        await Notifier(config, tg, immich).send("info", "Test notification from immich-telegram-backup")
+    log.info("Sent a test notification to the bot's owner and Immich, where configured")
+
+
+def immich_client(config):
+    return Immich(config.immich_url, config.immich_api_key) if config.immich_api_key else None
 
 
 async def snapshot_cmd(config, upload):
     config.require("passphrase", "immich_api_key")
-    immich = Immich(config.immich_url, config.immich_api_key)
-    with locked(config.state):
-        if (config.state / "index.db").exists() and not upload:
-            db, key, mode = await open_state(config)
-            await make_snapshot(config, db, immich)
-            db.close()
-            return []
-        async with Telegram(config) as tg:
-            db, key, mode = await open_state(config, tg)
-            await make_snapshot(config, db, immich)
-            warnings = await Uploader(config, db, key, mode, tg).run() if upload else []
-            db.close()
-            return warnings
+    immich, status = immich_client(config), Status(config.state)
+    if (config.state / "index.db").exists() and not upload:
+        # Only the dump and the file list: fast, and works without Telegram
+        await jobs.backup(config, None, immich, Notifier(config, immich=immich), status, upload=False)
+        return []
+    async with Telegram(config) as tg:
+        return await jobs.backup(config, tg, immich, Notifier(config, tg, immich), status, upload=upload)
 
 
 async def upload_cmd(config):
-    with locked(config.state):
-        async with Telegram(config) as tg:
-            db, key, mode = await open_state(config, tg)
-            warnings = await Uploader(config, db, key, mode, tg).run()
-            db.close()
-            return warnings
+    async with Telegram(config) as tg:
+        results = await jobs.upload(config, tg, Notifier(config, tg, immich_client(config)), Status(config.state))
+    if not results:
+        log.info("Nothing to upload")
+    return results
+
+
+async def serve_cmd(config):
+    from .service import Service
+    await Service(config).run()
 
 
 async def status_cmd(config):
@@ -120,6 +132,7 @@ def main(argv=None):
     sub.add_parser("snapshot", help="only make a snapshot (dump and file list); upload it later")
     sub.add_parser("upload", help="upload unfinished snapshots")
     sub.add_parser("status", help="list snapshots")
+    sub.add_parser("serve", help="run the service: bot commands, automatic backups, resuming uploads")
     r = sub.add_parser("restore", help="restore a snapshot into a folder")
     r.add_argument("target", type=Path)
     r.add_argument("--snapshot", type=int, help="snapshot ID (default: the newest complete one)")
@@ -133,10 +146,12 @@ def main(argv=None):
         if args.cmd == "check":
             asyncio.run(check(config))
         elif args.cmd in ("backup", "snapshot"):
-            warnings = asyncio.run(snapshot_cmd(config, upload=args.cmd == "backup"))
-            return 2 if warnings else 0
+            results = asyncio.run(snapshot_cmd(config, upload=args.cmd == "backup"))
+            return 2 if any(r["warnings"] for r in results) else 0
         elif args.cmd == "upload":
-            return 2 if asyncio.run(upload_cmd(config)) else 0
+            return 2 if any(r["warnings"] for r in asyncio.run(upload_cmd(config))) else 0
+        elif args.cmd == "serve":
+            asyncio.run(serve_cmd(config))
         elif args.cmd == "status":
             asyncio.run(status_cmd(config))
         elif args.cmd == "restore":

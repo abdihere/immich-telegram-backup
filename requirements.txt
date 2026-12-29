@@ -2,3 +2,4 @@ telethon==1.46.0
 cryptg==0.6.1
 cryptography==51.0.1
 python-socks[asyncio]==2.8.2
+tzdata==2026.1

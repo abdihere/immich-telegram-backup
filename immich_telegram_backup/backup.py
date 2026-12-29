@@ -14,6 +14,7 @@ from pathlib import Path
 from . import BackupError
 from . import index as idx
 from .crypto import encrypt_stream
+from .status import Status
 
 log = logging.getLogger(__name__)
 
@@ -34,13 +35,17 @@ def human(n):
     return f"{n:.1f} TiB"
 
 
+class Busy(BackupError):
+    """Another job holds the lock."""
+
+
 @contextlib.contextmanager
 def locked(state):
     with open(state / "lock", "w") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise BackupError("another backup, upload or restore is already running") from None
+            raise Busy("another backup, upload or restore is already running") from None
         yield
 
 
@@ -63,6 +68,20 @@ async def open_state(config, tg=None):
     db = idx.connect(path)
     key, mode = idx.setup(db, config.passphrase, config.mode)
     return db, key, mode
+
+
+class LibraryMissing(BackupError):
+    """The library folder disappeared (disk unmounted); nothing is lost, continue later."""
+
+
+def library_has_files(library, dirs):
+    """Quick check that the library is mounted: is there any file besides Immich's markers?"""
+    for name in dirs:
+        if (library / name).is_dir():
+            for _, _, names in os.walk(library / name):
+                if any(n != ".immich" for n in names):
+                    return True
+    return False
 
 
 def scan(library, dirs):
@@ -94,11 +113,11 @@ async def make_snapshot(config, db, immich):
     """Dump the database through Immich, then record every file. Returns the snapshot ID.
     Immich writes an asset's file before its database row, so every asset in the dump is on
     disk by the time the scan runs; files added since are harmless extras."""
-    if not any(rel.split("/")[-1] != ".immich" for rel, _, _ in
-               await asyncio.to_thread(scan, config.library, config.dirs)):
-        raise BackupError(f"no files under {config.library}; is the library mounted?")
+    if not await asyncio.to_thread(library_has_files, config.library, config.dirs):
+        raise LibraryMissing(f"no files under {config.library}; is the library mounted?")
     await immich.ping()
     name = await immich.make_dump(config.dump_timeout)
+    log.info("Database dump %s is ready; scanning the library", name)
     src = config.library / "backups" / name
     if not src.is_file():
         raise BackupError(f"Immich wrote {name}, but it is not in {src.parent}: is LIBRARY "
@@ -146,33 +165,66 @@ def hash_file(path):
 
 
 class Progress:
-    def __init__(self, files, size):
-        self.files, self.size = files, size
+    def __init__(self, snap, files, size, status):
+        self.snap, self.files, self.size, self.status = snap, files, size, status
         self.done_files = self.done_bytes = self.sent = 0
-        self.started = self.last = time.monotonic()
+        self.started = self.last_log = self.last_write = time.monotonic()
+        self.write()
 
     def file_done(self, size):
         self.done_files += 1
         self.done_bytes += size
         self.report()
 
-    def report(self, force=False):
+    def numbers(self):
+        elapsed = max(time.monotonic() - self.started, 1)
+        speed = self.sent / elapsed
+        left = (self.size - self.done_bytes) / speed if speed else None
+        return speed, left
+
+    def write(self):
+        speed, left = self.numbers()
+        self.status.write(phase="uploading", progress={
+            "snapshot": self.snap, "files": self.files, "done_files": self.done_files,
+            "bytes": self.size, "done_bytes": self.done_bytes, "speed": speed, "left": left})
+
+    def report(self):
         t = time.monotonic()
-        if not force and t - self.last < PROGRESS_EVERY:
-            return
-        self.last = t
-        speed = self.sent / max(t - self.started, 1)
-        left = (self.size - self.done_bytes) / speed if speed else 0
-        log.info("%d of %d files, %s of %s; uploading at %s/s, about %s left",
-                 self.done_files, self.files, human(self.done_bytes), human(self.size),
-                 human(speed), dt.timedelta(seconds=int(left)))
+        if t - self.last_write >= 5:
+            self.last_write = t
+            self.write()
+        if t - self.last_log >= PROGRESS_EVERY:
+            self.last_log = t
+            speed, left = self.numbers()
+            log.info("%d of %d files, %s of %s; uploading at %s/s%s",
+                     self.done_files, self.files, human(self.done_bytes), human(self.size), human(speed),
+                     f", about {dt.timedelta(seconds=int(left))} left" if left is not None else "")
 
 
 class Uploader:
-    def __init__(self, config, db, key, mode, tg):
+    def __init__(self, config, db, key, mode, tg, status=None):
         self.config, self.db, self.key, self.mode, self.tg = config, db, key, mode, tg
+        self.status = status or Status(config.state)
         self.tmp = config.state / "upload.tmp"
         self.progress = None
+        self.new_files = self.new_bytes = 0
+        # Immich keeps a .immich file in each of its folders: if they vanish, the disk is gone
+        self.markers = [m for d in config.dirs if (m := config.library / d / ".immich").exists()]
+        self.tops = [config.library / d for d in config.dirs if (config.library / d).is_dir()]
+
+    def check_library(self):
+        if not all(m.exists() for m in self.markers) or not all(t.is_dir() for t in self.tops):
+            raise LibraryMissing(f"the library at {self.config.library} disappeared (disk unmounted?); "
+                                 "the upload continues from here when it is back")
+
+    async def wait_while_paused(self):
+        if self.status.paused:
+            log.info("Paused")
+            self.status.write(phase="paused")
+            while self.status.paused:
+                await asyncio.sleep(2)
+            log.info("Resumed")
+            self.status.write(phase="uploading")
 
     def _on_bytes(self):
         last = [0]
@@ -201,6 +253,8 @@ class Uploader:
                                                        else encrypt))).lastrowid
             try:
                 await self._upload_parts(path, st, content, name, caption)
+                self.new_files += 1
+                self.new_bytes += st.st_size
             except FileChanged:
                 log.warning("%s changed while it was uploaded; trying again", path)
                 continue
@@ -282,15 +336,16 @@ class Uploader:
         log.info("Index published as message %d", msg_id)
 
     async def run(self):
-        """Upload every unfinished snapshot. Returns warnings."""
-        warnings = []
+        """Upload every unfinished snapshot. Returns one result dict per snapshot."""
+        results = []
         for snap, dump, dump_content in self.db.execute(
                 "SELECT id, dump, dump_content FROM snapshots WHERE status = 'uploading' ORDER BY id").fetchall():
-            warnings += await self._run_snapshot(snap, dump, dump_content)
-        return warnings
+            results.append(await self._run_snapshot(snap, dump, dump_content))
+        return results
 
     async def _run_snapshot(self, snap, dump, dump_content):
         warnings = []
+        started, self.new_files, self.new_bytes = time.monotonic(), 0, 0
         if dump_content is None:
             local = self.config.state / "dumps" / dump
             if not local.exists():
@@ -300,28 +355,34 @@ class Uploader:
                 self.db.execute("UPDATE snapshots SET dump_content = ? WHERE id = ?", (content, snap))
             local.unlink()
             log.info("Uploaded database dump %s", dump)
+            self.new_files = self.new_bytes = 0  # count photos and videos only
 
         todo = self.db.execute("""
             SELECT e.path, p.path, e.size, e.mtime_ns FROM entries e JOIN paths p ON p.id = e.path
             LEFT JOIN contents c ON c.id = e.content
             WHERE e.snapshot = ? AND (e.content IS NULL OR NOT c.complete) ORDER BY p.path""", (snap,)).fetchall()
-        self.progress = Progress(len(todo), sum(t[2] for t in todo))
+        self.progress = Progress(snap, len(todo), sum(t[2] for t in todo), self.status)
         if todo:
             log.info("Snapshot %d: %d files (%s) to check or upload", snap, len(todo), human(self.progress.size))
         last_index = time.monotonic()
         for path_id, rel, size, mtime in todo:
+            await self.wait_while_paused()
             path = self.config.library / rel
             try:
                 st = path.stat()
                 content = await self.store(path, Path(rel).name, rel)
             except (FileNotFoundError, FileChanged) as e:
+                self.check_library()  # a vanished disk must not look like deleted files
                 gone = isinstance(e, FileNotFoundError) or not path.exists()
                 warnings.append(f"{rel}: {'deleted' if gone else 'kept changing'} before it was "
                                 "uploaded; left out of this snapshot")
                 with self.db:
                     self.db.execute("DELETE FROM entries WHERE snapshot = ? AND path = ?", (snap, path_id))
                 continue
-            except PermissionError as e:
+            except OSError as e:
+                self.check_library()
+                if not isinstance(e, PermissionError):
+                    raise BackupError(f"cannot read {rel}: {e.strerror or e}") from e
                 warnings.append(f"{rel}: {e.strerror}; left out of this snapshot")
                 with self.db:
                     self.db.execute("DELETE FROM entries WHERE snapshot = ? AND path = ?", (snap, path_id))
@@ -347,4 +408,6 @@ class Uploader:
             "SELECT count(*), coalesce(sum(size), 0) FROM entries WHERE snapshot = ?", (snap,)).fetchone()
         log.info("Snapshot %d complete: %d files, %s%s", snap, count, human(total),
                  f", {len(warnings)} warnings" if warnings else "")
-        return warnings
+        return {"snapshot": snap, "files": count, "bytes": total, "new_files": self.new_files,
+                "new_bytes": self.new_bytes, "seconds": int(time.monotonic() - started),
+                "warnings": warnings}

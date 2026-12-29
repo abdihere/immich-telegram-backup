@@ -1,7 +1,7 @@
 # Design
 
-This document describes where the project is going. Step 1 of the [Roadmap](#roadmap) is
-implemented; the rest is planned.
+This document describes where the project is going. Steps 1 and 2 of the [Roadmap](#roadmap)
+are implemented; the rest is planned.
 
 ## Goals
 
@@ -29,7 +29,7 @@ One long-running container. It contains:
 It talks to Immich only through Immich's HTTP API with a scoped API key: no database password,
 no `pg_dump`, no Docker socket. It needs these permissions: `job.create` (to start a database
 dump), `maintenance` (to list dumps and read integrity reports), `queue.read` (to see when the dump
-is done) and, for notifications, `notification.create`.
+is done) and, for notifications, `user.read` and `notification.create`.
 
 The container's life is separate from Immich's. It keeps running when Immich is stopped, so the
 web UI and bot stay available, and an upload that started while Immich was running can finish
@@ -171,7 +171,7 @@ LAN, which requires a password; it refuses to start without one. HTTPS is left t
 
 1. Core: settings, Immich API client, snapshots, one message per file in both modes, the index,
    resume, restore from the CLI. **Done.**
-2. Notifications: Telegram bot and Immich.
+2. Notifications: Telegram bot and Immich, the service with its triggers. **Done.**
 3. Retention: prune, mass-deletion guard, verify.
 4. Heal.
 5. Web UI.
