@@ -5,7 +5,7 @@ channel. Each backup is a snapshot: a fresh database dump made by Immich plus ev
 video, so a whole gallery can be rebuilt from the channel and a passphrase.
 
 > **Work in progress.** Working: snapshots, uploads, resuming, restoring, a Telegram bot,
-> notifications in Telegram and Immich, and automatic backups. Planned: retention, verifying,
+> notifications in Telegram and Immich, automatic backups, verifying and retention. Planned:
 > healing a damaged library and a web UI; see [docs/DESIGN.md](docs/DESIGN.md).
 
 Telegram is not a backup service and can remove channels or accounts. Keep another copy
@@ -94,6 +94,9 @@ of them to restore on a new machine.
 | `immich-backup status` | List snapshots and what is uploaded |
 | `immich-backup restore DIR` | Restore the newest snapshot into DIR |
 | `immich-backup check` | Test the settings and send a test notification |
+| `immich-backup verify` | Check that every message is in the channel; download and check a sample |
+| `immich-backup prune` | Show what the retention policy removes; `prune --yes` removes it |
+| `immich-backup confirm ID` | Confirm a snapshot the mass-deletion guard flagged |
 | `immich-backup service start` | Start the service (also `stop`, `restart`, `logs`, `status`) |
 | `immich-backup background` | Snapshot, then upload in the background |
 | `immich-backup stop` | Snapshot, stop Immich's systemd user unit (`IMMICH_UNIT`), then upload in the background |
@@ -105,13 +108,39 @@ of a large library can take days: it can be interrupted at any time and continue
 the speed so the line stays usable. Each upload needs free space in the
 state folder (`~/.local/state/immich-telegram-backup`) for one part (up to 1 GiB).
 
+## Verify, retention and the mass-deletion guard
+
+`verify` checks that every message is still in the channel with the right size, and downloads and
+decrypts a random sample (`VERIFY_SAMPLE_MB`, 100 by default). Damaged files are uploaded again by
+the next upload, from the library. The service verifies every `VERIFY_EVERY_DAYS` (7).
+
+Every snapshot is kept unless you set a retention policy, like restic or borg:
+
+```ini
+KEEP_LAST=3
+KEEP_DAILY=7
+KEEP_WEEKLY=4
+KEEP_MONTHLY=12
+```
+
+This keeps the newest 3 snapshots, and the newest snapshot of each of the last 7 days, 4 weeks and
+12 months that have one (`KEEP_YEARLY` works the same). A snapshot is kept if any rule keeps it; the newest one always is. `prune` shows what would go,
+`prune --yes` removes those snapshots and deletes the files no remaining snapshot needs. With
+`AUTO_PRUNE=true` the service prunes after each backup.
+
+A new snapshot that lacks more than `GUARD_PERCENT` (10) of the previous snapshot's files is
+flagged, for example when only half of a disk was mounted or files were deleted by mistake. You
+get a message, and pruning stops until you `confirm` the snapshot. The older snapshots still hold
+the files, so restore them from there if the deletion was not meant.
+
 ## The service and the bot
 
 `immich-backup service start` runs a container that keeps running, also across reboots, until
 `immich-backup service stop`. While it runs, `backup`, `upload` and `background` are handed to it.
 It:
 
-- answers the bot: `/status`, `/backup`, `/upload`, `/pause`, `/resume`, `/help`;
+- answers the bot: `/status`, `/backup`, `/upload`, `/pause`, `/resume`, `/verify`, `/prune`,
+  `/confirm`, `/help`;
 - messages you, and puts a notification in Immich, when a backup finishes or fails, and when the
   newest backup gets old (`STALE_WARN_DAYS`, 14 by default);
 - continues unfinished uploads by itself (`AUTO_RESUME`), also after the library's disk was

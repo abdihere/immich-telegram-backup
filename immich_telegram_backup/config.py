@@ -33,6 +33,15 @@ class Config:
     stale_warn_days: int = 14     # service: warn when the newest complete snapshot is older
     parallel_uploads: int = 1     # files uploaded at once, each over its own connection
     upload_limit: int = 0         # KiB/s for all uploads together; 0: no limit
+    keep_last: int = 0            # retention; all 0: keep every snapshot
+    keep_daily: int = 0
+    keep_weekly: int = 0
+    keep_monthly: int = 0
+    keep_yearly: int = 0
+    auto_prune: bool = False      # service: prune after each backup
+    guard_percent: int = 10       # flag a snapshot missing more than this share of files; 0: off
+    verify_every_days: int = 7    # service: verify this often; 0: never
+    verify_sample_mb: int = 100   # how much verify downloads and checks
 
     def require(self, *names):
         missing = [n for n in names if not getattr(self, n)]
@@ -111,6 +120,15 @@ def load(env=None):
         stale_warn_days=_int(env, "STALE_WARN_DAYS", 14),
         parallel_uploads=_int(env, "PARALLEL_UPLOADS", 1),
         upload_limit=_int(env, "UPLOAD_LIMIT", 0),
+        keep_last=_int(env, "KEEP_LAST"),
+        keep_daily=_int(env, "KEEP_DAILY"),
+        keep_weekly=_int(env, "KEEP_WEEKLY"),
+        keep_monthly=_int(env, "KEEP_MONTHLY"),
+        keep_yearly=_int(env, "KEEP_YEARLY"),
+        auto_prune=_bool(env, "AUTO_PRUNE", False),
+        guard_percent=_int(env, "GUARD_PERCENT", 10),
+        verify_every_days=_int(env, "VERIFY_EVERY_DAYS", 7),
+        verify_sample_mb=_int(env, "VERIFY_SAMPLE_MB", 100),
     )
 
 

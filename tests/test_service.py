@@ -167,6 +167,7 @@ class ServiceTest(CoreBase):
         self.svc.tg = self.tg
         self.svc.notifier = RecordingNotifier()
         self.svc.requests.mkdir()
+        self.config.verify_every_days = 0  # tested on its own
 
     def tick(self):
         async def go():
@@ -310,3 +311,53 @@ class ServiceTest(CoreBase):
         await self.svc.on_message(event)
         await self.svc.job  # in the same event loop, or it would be cancelled
         return event.replies[0]
+
+    def test_regular_verify(self):
+        self.config.verify_every_days = 7
+        self.tick()
+        self.assertIsNone(jobs.last_verified(self.config))  # nothing to verify yet
+        self.backup()
+        self.tick()
+        verified = jobs.last_verified(self.config)
+        self.assertIsNotNone(verified)
+        self.tick()
+        self.assertEqual(jobs.last_verified(self.config), verified)  # not again so soon
+
+    def test_verify_command(self):
+        self.backup()
+        self.assertIn("Verifying", self.run_async(self._command_and_wait("/verify")))
+        self.assertIsNotNone(jobs.last_verified(self.config))
+        self.assertEqual(self.svc.notifier.sent[-1][0], "success")
+
+    def test_prune_and_confirm_commands(self):
+        self.backup()
+        self.write("upload/u1/more.jpg", b"more")
+        self.backup()
+        self.assertIn("No retention policy", self.message("/prune")[0])
+        self.config.keep_last = 1
+        reply = self.message("/prune")[0]
+        self.assertIn("Would remove snapshots 1", reply)
+        self.assertIn("/prune yes", reply)
+        self.assertEqual(len(self.snapshot_statuses()), 2)
+        self.assertIn("Pruning", self.run_async(self._command_and_wait("/prune yes")))
+        self.assertEqual(self.snapshot_statuses(), [("complete",)])
+        self.assertIn("No snapshot is flagged", self.message("/confirm")[0])
+        self.assertIn("not flagged", self.message("/confirm 2")[0])
+
+    def test_flagged_snapshot_listed_and_confirmed(self):
+        self.backup()
+        db = sqlite3.connect(self.state / "index.db")
+        with db:
+            db.execute("UPDATE snapshots SET flagged = 'many files are gone'")
+        db.close()
+        self.config.keep_last = 1
+        self.assertIn("/confirm 1", self.message("/confirm")[0])
+        self.assertIn("flagged", self.message("/prune yes")[0])
+        self.assertIn("confirmed", self.message("/confirm 1")[0])
+
+    def test_auto_prune_after_backup(self):
+        self.config.keep_last, self.config.auto_prune = 1, True
+        self.backup()
+        (self.svc.requests / "backup").touch()
+        self.tick()
+        self.assertEqual(self.snapshot_statuses(), [("complete",)])

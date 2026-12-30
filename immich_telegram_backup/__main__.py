@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import BackupError, __version__, jobs
+from . import BackupError, __version__, jobs, maintenance
 from . import config as configuration
 from .backup import human, locked
 from .immich import Immich
@@ -108,6 +108,47 @@ async def upload_cmd(config):
     return results
 
 
+async def verify_cmd(config):
+    async with Telegram(config) as tg:
+        report = await jobs.verify(config, tg, Notifier(config, tg, immich_client(config)), Status(config.state))
+    print(maintenance.describe_verify(report))
+    return report["missing"] or report["damaged"] or not report["pinned"]
+
+
+def open_index(config):
+    from . import index as idx
+    if not (config.state / "index.db").exists():
+        raise BackupError("there is no local index yet")
+    return idx.connect(config.state / "index.db")
+
+
+async def prune_cmd(config, yes):
+    db = open_index(config)
+    try:
+        p = maintenance.preview(db, maintenance.keep_policy(config))
+    finally:
+        db.close()
+    print(maintenance.describe_preview(p))
+    if not yes:
+        if p["remove"] or p["files"]:
+            print("Nothing was removed. Run `prune --yes` to remove it.")
+        return
+    if not (p["remove"] or p["files"]):
+        return
+    async with Telegram(config) as tg:
+        await jobs.prune(config, tg, Notifier(config, tg, immich_client(config)), Status(config.state))
+
+
+def confirm_cmd(config, snapshot):
+    with locked(config.state):
+        db = open_index(config)
+        try:
+            maintenance.confirm(db, snapshot)
+        finally:
+            db.close()
+    log.info("Snapshot %d is confirmed; pruning may go ahead", snapshot)
+
+
 async def serve_cmd(config):
     from .service import Service
     await Service(config).run()
@@ -137,6 +178,10 @@ async def status_cmd(config):
         print(line)
     stored = db.execute("SELECT count(*), coalesce(sum(size), 0) FROM contents WHERE complete").fetchone()
     print(f"In the channel: {stored[0]} distinct files, {human(stored[1])}")
+    for snap, reason in maintenance.flagged(db):
+        print(f"Snapshot {snap} is flagged: {reason}. `confirm {snap}` allows pruning again.")
+    verified = dict(db.execute("SELECT key, value FROM meta")).get("verified")
+    print(f"Last verified: {verified or 'never'}")
     db.close()
 
 
@@ -158,6 +203,11 @@ def main(argv=None):
     sub.add_parser("snapshot", help="only make a snapshot (dump and file list); upload it later")
     sub.add_parser("upload", help="upload unfinished snapshots")
     sub.add_parser("status", help="list snapshots")
+    sub.add_parser("verify", help="check that the backup in the channel is complete and readable")
+    p = sub.add_parser("prune", help="show what the retention policy (KEEP_*) removes; --yes removes it")
+    p.add_argument("--yes", action="store_true", help="really remove it")
+    c = sub.add_parser("confirm", help="confirm a snapshot flagged as a mass deletion")
+    c.add_argument("snapshot", type=int)
     sub.add_parser("serve", help="run the service: bot commands, automatic backups, resuming uploads")
     r = sub.add_parser("restore", help="restore a snapshot into a folder")
     r.add_argument("target", type=Path)
@@ -176,6 +226,12 @@ def main(argv=None):
             return 2 if any(r["warnings"] for r in results) else 0
         elif args.cmd == "upload":
             return 2 if any(r["warnings"] for r in asyncio.run(upload_cmd(config))) else 0
+        elif args.cmd == "verify":
+            return 2 if asyncio.run(verify_cmd(config)) else 0
+        elif args.cmd == "prune":
+            asyncio.run(prune_cmd(config, args.yes))
+        elif args.cmd == "confirm":
+            confirm_cmd(config, args.snapshot)
         elif args.cmd == "serve":
             asyncio.run(serve_cmd(config))
         elif args.cmd == "status":

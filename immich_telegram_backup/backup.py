@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 PART_SIZE = 1024**3     # plaintext bytes per message; Telegram's limit for bots is 2 GB
 INDEX_EVERY = 3600      # during long uploads, also publish the index this often (seconds)
 PROGRESS_EVERY = 60     # seconds between progress lines in the log
+GUARD_MIN_FILES = 20    # the mass-deletion guard ignores fewer missing files than this
 
 
 def now():
@@ -147,9 +148,29 @@ async def make_snapshot(config, db, immich):
             rows.append((snap, idx.path_id(db, rel), size, mtime,
                          hit[2] if hit and hit[:2] == (size, mtime) else None))
         db.executemany("INSERT INTO entries VALUES(?, ?, ?, ?, ?)", rows)
+        reason = guard(db, snap, config.guard_percent)
+        if reason:
+            db.execute("UPDATE snapshots SET flagged = ? WHERE id = ?", (reason, snap))
     total = sum(f[1] for f in files)
     log.info("Snapshot %d: %d files, %s, database dump %s", snap, len(files), human(total), name)
+    if reason:
+        log.warning("Snapshot %d is flagged: %s. Pruning is stopped until it is confirmed.", snap, reason)
     return snap
+
+
+def guard(db, snap, percent):
+    """Why a snapshot looks like a mass deletion, compared with the newest complete one, or ''."""
+    if not percent:
+        return ""
+    prev = db.execute("SELECT max(id) FROM snapshots WHERE status = 'complete' AND id < ?", (snap,)).fetchone()[0]
+    if prev is None:
+        return ""
+    before = db.execute("SELECT count(*) FROM entries WHERE snapshot = ?", (prev,)).fetchone()[0]
+    gone = db.execute("""SELECT count(*) FROM entries WHERE snapshot = ? AND path NOT IN
+                         (SELECT path FROM entries WHERE snapshot = ?)""", (prev, snap)).fetchone()[0]
+    if gone >= GUARD_MIN_FILES and gone * 100 > before * percent:
+        return f"{gone:,} of {before:,} files of snapshot {prev} are gone ({gone * 100 // before}%)"
+    return ""
 
 
 class FileChanged(Exception):
@@ -346,16 +367,27 @@ class Uploader:
         if (now_st.st_size, now_st.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
             raise FileChanged(path)
 
-    async def _file(self, snap, path_id, rel, size, mtime, worker, warnings):
+    async def _file(self, snap, path_id, rel, size, mtime, old_content, worker, warnings, repairing):
         path = self.config.library / rel
         try:
             st = path.stat()
             content = await self.store(path, Path(rel).name, rel, worker=worker)
+            if repairing and old_content is not None and content != old_content:
+                # an old snapshot must keep the version it had, or lose the file; never a newer one
+                warnings.append(f"{rel}: damaged in the channel and changed on disk since this "
+                                "snapshot; that version is lost")
+                with self.db:
+                    self.db.execute("DELETE FROM entries WHERE snapshot = ? AND path = ?", (snap, path_id))
+                return
         except (FileNotFoundError, FileChanged) as e:
             self.check_library()  # a vanished disk must not look like deleted files
             gone = isinstance(e, FileNotFoundError) or not path.exists()
-            warnings.append(f"{rel}: {'deleted' if gone else 'kept changing'} before it was "
-                            "uploaded; left out of this snapshot")
+            if repairing:
+                warnings.append(f"{rel}: damaged in the channel and {'gone' if gone else 'changing'} "
+                                "on disk; lost from this snapshot")
+            else:
+                warnings.append(f"{rel}: {'deleted' if gone else 'kept changing'} before it was "
+                                "uploaded; left out of this snapshot")
             with self.db:
                 self.db.execute("DELETE FROM entries WHERE snapshot = ? AND path = ?", (snap, path_id))
             return
@@ -392,15 +424,24 @@ class Uploader:
         """Upload every unfinished snapshot. Returns one result dict per snapshot."""
         results = []
         for snap, dump, dump_content in self.db.execute(
-                "SELECT id, dump, dump_content FROM snapshots WHERE status = 'uploading' ORDER BY id").fetchall():
+                "SELECT id, dump, dump_content FROM snapshots WHERE status IN ('uploading', 'repairing') "
+                "ORDER BY id").fetchall():
             results.append(await self._run_snapshot(snap, dump, dump_content))
         return results
 
     async def _run_snapshot(self, snap, dump, dump_content):
         warnings = []
         started, self.new_files, self.new_bytes = time.monotonic(), 0, 0
+        repairing = self.db.execute("SELECT status FROM snapshots WHERE id = ?", (snap,)).fetchone()[0] == "repairing"
+        local = self.config.state / "dumps" / dump
+        if dump_content is not None and not self.db.execute(
+                "SELECT complete FROM contents WHERE id = ?", (dump_content,)).fetchone()[0]:
+            if local.exists():
+                dump_content = None  # damaged in the channel, but still here: upload it again
+            else:
+                warnings.append(f"the database dump {dump} is damaged in the channel and gone here; "
+                                "restore this snapshot's files with a newer snapshot's dump")
         if dump_content is None:
-            local = self.config.state / "dumps" / dump
             if not local.exists():
                 raise BackupError(f"the dump of snapshot {snap} ({local}) is gone; make a new snapshot")
             content = await self.store(local, dump, encrypt=True)
@@ -411,7 +452,7 @@ class Uploader:
             self.new_files = self.new_bytes = 0  # count photos and videos only
 
         todo = self.db.execute("""
-            SELECT e.path, p.path, e.size, e.mtime_ns FROM entries e JOIN paths p ON p.id = e.path
+            SELECT e.path, p.path, e.size, e.mtime_ns, e.content FROM entries e JOIN paths p ON p.id = e.path
             LEFT JOIN contents c ON c.id = e.content
             WHERE e.snapshot = ? AND (e.content IS NULL OR NOT c.complete) ORDER BY p.path""", (snap,)).fetchall()
         self.progress = Progress(snap, len(todo), sum(t[2] for t in todo), self.status)
@@ -423,7 +464,7 @@ class Uploader:
         async def work(worker):
             while queue:
                 await self.wait_while_paused()
-                await self._file(snap, *queue.popleft(), worker, warnings)
+                await self._file(snap, *queue.popleft(), worker, warnings, repairing)
                 if time.monotonic() > index_due[0]:
                     index_due[0] = time.monotonic() + INDEX_EVERY
                     await self.publish_index(snap)

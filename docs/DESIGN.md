@@ -127,6 +127,11 @@ Mass-deletion guard: if a new snapshot lacks more than a set share of the files 
 (a half-mounted disk, an accident, ransomware), it is flagged, pruning stops, and the owner is
 notified until they confirm.
 
+Prune forgets first and deletes after: removed snapshots and their orphans leave the index in one
+transaction, and their message IDs go to a `trash` table. Messages are then deleted and taken out
+of the trash; after a crash the next prune deletes what is left. The newest complete snapshot and
+unfinished snapshots are never pruned.
+
 ## Restore and heal
 
 ### Rebuild from scratch
@@ -153,15 +158,18 @@ While Immich keeps running:
 
 ### Verify
 
-Checks that every message still exists in the channel, downloads a random sample and checks its
-hash. Content missing from the channel but still on disk is uploaded again by the next snapshot.
+Checks that every message still exists in the channel with the right size, downloads a random
+sample and checks its hash. Damaged content is marked incomplete, and the snapshots that refer to
+it are set to `repairing`; the next upload sends those files again from disk. A file that has
+changed on disk since is not substituted: an old snapshot must restore what it had, so that file
+is removed from the snapshot with a warning. The service verifies every `VERIFY_EVERY_DAYS`.
 
 ## Interaction
 
 | | What it does |
 | --- | --- |
 | Web UI | Status, live progress (speed, time left), snapshots, *Back up now*, pause and resume, verify, prune preview, restore and heal, log |
-| Telegram bot | Direct messages to the owner on start, finish and failure; commands `/status`, `/backup`, `/pause`, `/resume`, `/verify`; obeys only the owner's Telegram user ID |
+| Telegram bot | Direct messages to the owner on start, finish and failure; commands `/status`, `/backup`, `/upload`, `/pause`, `/resume`, `/verify`, `/prune`, `/confirm`; obeys only the owner's Telegram user ID |
 | Immich notifications | Snapshot complete or failed, and warnings such as an old last snapshot or a flagged mass deletion |
 | CLI | The same actions, run inside the container |
 
@@ -173,7 +181,7 @@ LAN, which requires a password; it refuses to start without one. HTTPS is left t
 1. Core: settings, Immich API client, snapshots, one message per file in both modes, the index,
    resume, restore from the CLI. **Done.**
 2. Notifications: Telegram bot and Immich, the service with its triggers. **Done.**
-3. Retention: prune, mass-deletion guard, verify.
+3. Retention: prune, mass-deletion guard, verify. **Done.**
 4. Heal.
 5. Web UI.
 6. Publishing: Compose examples, CI, container image for amd64 and arm64, setup and restore guides.

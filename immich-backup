@@ -4,6 +4,9 @@
 # immich-backup upload          upload unfinished snapshots
 # immich-backup status          list snapshots
 # immich-backup check           test the settings and send a test notification
+# immich-backup verify          check that the backup in the channel is complete and readable
+# immich-backup prune [--yes]   show what the retention policy removes; --yes removes it
+# immich-backup confirm ID      confirm a snapshot flagged as a mass deletion
 # immich-backup restore DIR [--snapshot ID] [--path PREFIX] [--index MESSAGE_ID]
 # immich-backup service start|stop|restart|logs|status
 #                               the long-running service: bot, automatic backups, resuming
@@ -100,7 +103,7 @@ upload_in_background() {
 case "${1:-backup}" in
   backup|upload)
     if service_running; then ask_service "${1:-backup}"; else run "${1:-backup}"; fi ;;
-  snapshot|status|check) run "$1" ;;
+  snapshot|status|check|verify|prune|confirm) run "$@" ;;
   restore)
     [ $# -ge 2 ] || die "usage: immich-backup restore DIR [--snapshot ID] [--path PREFIX] [--index MESSAGE_ID]"
     mkdir -p "$2"
@@ -143,5 +146,5 @@ case "${1:-backup}" in
       *) die "usage: immich-backup service start|stop|restart|logs|status" ;;
     esac ;;
   build) "$ENGINE" build -t "$IMAGE" "$DIR" ;;
-  *) sed -n '2,12s/^# //p' "${BASH_SOURCE[0]}"; exit 1 ;;
+  *) sed -n '2,15s/^# //p' "${BASH_SOURCE[0]}"; exit 1 ;;
 esac

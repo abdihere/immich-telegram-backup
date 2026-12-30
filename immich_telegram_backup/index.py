@@ -29,15 +29,19 @@ CREATE TABLE IF NOT EXISTS parts(
     content INTEGER NOT NULL REFERENCES contents, n INTEGER NOT NULL, msg_id INTEGER NOT NULL,
     size INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(content, n));
 CREATE TABLE IF NOT EXISTS paths(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL);
--- status: uploading, complete. AUTOINCREMENT: IDs of replaced snapshots are never reused
+-- status: uploading, complete, repairing (verify found damage). flagged: why the mass-deletion
+-- guard stopped pruning, until confirmed. AUTOINCREMENT: IDs are never reused.
 CREATE TABLE IF NOT EXISTS snapshots(
     id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL, status TEXT NOT NULL, dump TEXT NOT NULL,
-    dump_content INTEGER REFERENCES contents, completed TEXT, warnings TEXT NOT NULL DEFAULT '');
+    dump_content INTEGER REFERENCES contents, completed TEXT, warnings TEXT NOT NULL DEFAULT '',
+    flagged TEXT NOT NULL DEFAULT '');
 -- the manifest; content is NULL until the file has been hashed
 CREATE TABLE IF NOT EXISTS entries(
     snapshot INTEGER NOT NULL REFERENCES snapshots, path INTEGER NOT NULL REFERENCES paths,
     size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, content INTEGER REFERENCES contents,
     PRIMARY KEY(snapshot, path));
+-- messages to delete from the channel (prune forgets them first, then deletes)
+CREATE TABLE IF NOT EXISTS trash(msg_id INTEGER PRIMARY KEY);
 -- what each path held when it was last hashed, to skip hashing unchanged files
 CREATE TABLE IF NOT EXISTS hashcache(
     path INTEGER PRIMARY KEY REFERENCES paths, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
@@ -48,6 +52,10 @@ CREATE TABLE IF NOT EXISTS hashcache(
 def connect(path):
     db = sqlite3.connect(path, check_same_thread=False)  # one task at a time, maybe in a worker thread
     db.executescript(SCHEMA)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(snapshots)")}
+    if "flagged" not in columns:  # indexes made before the mass-deletion guard
+        with db:
+            db.execute("ALTER TABLE snapshots ADD COLUMN flagged TEXT NOT NULL DEFAULT ''")
     return db
 
 

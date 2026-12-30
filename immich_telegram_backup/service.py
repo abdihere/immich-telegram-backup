@@ -5,7 +5,8 @@ import fcntl
 import logging
 import time
 
-from . import BackupError, jobs
+from . import BackupError, jobs, maintenance
+from . import index as idx
 from .backup import Busy, LibraryMissing, human, library_has_files
 from .immich import Immich
 from .notify import Notifier, owner_peer, save_owner
@@ -24,6 +25,8 @@ COMMANDS = [
     ("pause", "Pause uploading after the current file"),
     ("resume", "Resume uploading"),
     ("verify", "Check the backup in the channel"),
+    ("prune", "Show what the retention policy removes; /prune yes removes it"),
+    ("confirm", "Confirm a flagged snapshot: /confirm ID"),
     ("help", "List the commands"),
 ]
 
@@ -100,7 +103,7 @@ class Service:
         lib = await self.library_ok()
         if self.queued:
             kind, reason = self.queued
-            if lib and (kind == "upload" or up):
+            if lib and (kind != "backup" or up) or kind in ("verify", "prune"):
                 self.queued = None
                 self.start(kind, reason)
             return
@@ -122,11 +125,28 @@ class Service:
         if c.auto_resume and unfinished and lib and time.time() - self.last_failure > RETRY_AFTER:
             self.start("upload", "continuing an unfinished upload")
             return
+        verified = jobs.last_verified(c)
+        if c.verify_every_days and newest and (verified is None or now - verified > dt.timedelta(
+                days=c.verify_every_days)) and time.time() - self.last_failure > RETRY_AFTER:
+            self.start("verify", jobs.REGULAR_VERIFY)
+            return
         if c.stale_warn_days and newest and self.stale_warned != now.date() and \
                 now - newest > dt.timedelta(days=c.stale_warn_days):
             self.stale_warned = now.date()
             await self.notifier.send("warning", f"The last backup is {age(newest)} old",
                                      "Start Immich and send /backup to make a new one.")
+
+    def prune_blocked(self):
+        """Automatic pruning waits for unfinished uploads and flagged snapshots."""
+        if not any(maintenance.keep_policy(self.config).values()):
+            return True
+        count, newest, unfinished = jobs.snapshots_summary(self.config)
+        db = idx.connect(self.config.state / "index.db")
+        try:
+            flagged = maintenance.flagged(db)
+        finally:
+            db.close()
+        return bool(unfinished or flagged)
 
     def start(self, kind, reason):
         log.info("Starting %s: %s", kind, reason)
@@ -136,8 +156,14 @@ class Service:
                 if kind == "backup":
                     await jobs.backup(self.config, self.tg, self.immich, self.notifier, self.status,
                                       upload=True, reason=reason)
-                else:
+                elif kind == "upload":
                     await jobs.upload(self.config, self.tg, self.notifier, self.status, reason=reason)
+                elif kind == "verify":
+                    await jobs.verify(self.config, self.tg, self.notifier, self.status, reason=reason)
+                if kind == "prune" or kind in ("backup", "upload") and self.config.auto_prune \
+                        and not self.prune_blocked():
+                    await jobs.prune(self.config, self.tg, self.notifier, self.status,
+                                     reason=reason if kind == "prune" else "after a backup")
             except Busy:
                 log.info("Another job is running; not starting %s", kind)
             except LibraryMissing:
@@ -185,10 +211,13 @@ class Service:
         handler = {
             "/start": self.cmd_start, "/help": self.cmd_help, "/status": self.cmd_status,
             "/backup": self.cmd_backup, "/upload": self.cmd_upload, "/pause": self.cmd_pause,
-            "/resume": self.cmd_resume, "/verify": self.cmd_verify,
+            "/resume": self.cmd_resume, "/verify": self.cmd_verify, "/prune": self.cmd_prune,
+            "/confirm": self.cmd_confirm,
         }.get(cmd, self.cmd_help)
         try:
-            reply = await handler()
+            reply = await handler(*text.split()[1:2]) if cmd in ("/prune", "/confirm") else await handler()
+        except BackupError as e:
+            reply = f"That did not work: {e}"
         except Exception as e:
             log.exception("Command %s failed", cmd)
             reply = f"That did not work: {e}"
@@ -266,5 +295,51 @@ class Service:
         self.status.resume()
         return "Resumed."
 
+    def _index(self):
+        path = self.config.state / "index.db"
+        if not path.exists():
+            raise BackupError("there is no backup yet")
+        return idx.connect(path)
+
     async def cmd_verify(self):
-        return "Verifying the channel comes in a later version."
+        if self.busy():
+            return "A job is running already; /status shows it."
+        self.start("verify", "requested in Telegram")
+        return ("Verifying: every message is checked, and a sample of "
+                f"{self.config.verify_sample_mb} MB is downloaded and decrypted.")
+
+    async def cmd_prune(self, arg=""):
+        db = self._index()
+        try:
+            p = maintenance.preview(db, maintenance.keep_policy(self.config))
+        finally:
+            db.close()
+        text = maintenance.describe_preview(p)
+        if not (p["remove"] or p["files"]) or p["flagged"]:
+            return text
+        if arg.lower() != "yes":
+            return text + "\n\nSend /prune yes to remove it."
+        if self.busy():
+            return "A job is running already; /status shows it."
+        self.start("prune", "requested in Telegram")
+        return text + "\n\nPruning."
+
+    async def cmd_confirm(self, arg=""):
+        if not arg.isdigit():
+            db = self._index()
+            try:
+                flagged = maintenance.flagged(db)
+            finally:
+                db.close()
+            if not flagged:
+                return "No snapshot is flagged."
+            return "\n".join(f"Snapshot {s}: {r}. /confirm {s} if that was meant." for s, r in flagged)
+        if self.busy():
+            return "A job is running; try again when it is done."
+        with jobs.locked(self.config.state):
+            db = self._index()
+            try:
+                maintenance.confirm(db, int(arg))
+            finally:
+                db.close()
+        return f"Snapshot {arg} confirmed. Pruning may remove older snapshots again."
