@@ -28,10 +28,14 @@ class Immich:
                 data = r.read()
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
+            try:
+                detail = json.loads(detail).get("message") or detail
+            except (ValueError, AttributeError):
+                pass
             if e.code in (401, 403):
-                raise BackupError(f"Immich refused the API key ({e.code}); it needs the permissions "
-                                  "job.create, maintenance and queue.read") from None
-            raise BackupError(f"Immich answered {e.code} to {method} {path}: {detail}") from None
+                raise BackupError(f"Immich refused the API key for {method} /api{path} ({e.code}: "
+                                  f"{detail})") from None
+            raise BackupError(f"Immich answered {e.code} to {method} /api{path}: {detail}") from None
         except (urllib.error.URLError, OSError) as e:
             raise BackupError(f"Immich is not reachable at {self.url}: {getattr(e, 'reason', e)}") from None
         return json.loads(data) if data else None

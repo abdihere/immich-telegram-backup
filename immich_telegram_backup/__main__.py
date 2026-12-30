@@ -10,12 +10,37 @@ from . import BackupError, __version__, jobs
 from . import config as configuration
 from .backup import human, locked
 from .immich import Immich
-from .notify import Notifier, owner_peer
+from .notify import Notifier, owner_peer, save_owner
 from .restore import restore
 from .status import Status
 from .telegram import Telegram
 
 log = logging.getLogger("immich_telegram_backup")
+
+
+async def wait_for_owner(config, tg, wait=300):
+    """A bot can only message someone who wrote to it; wait for the owner's /start."""
+    from telethon import events
+    done = asyncio.get_running_loop().create_future()
+
+    async def on_message(event):
+        if event.is_private and event.sender_id == config.owner_id and not done.done():
+            peer = await event.get_input_sender()
+            save_owner(config.state, peer.user_id, peer.access_hash)
+            await event.reply("Hello! I can message you now.")
+            done.set_result(True)
+
+    tg.client.add_event_handler(on_message, events.NewMessage(incoming=True))
+    me = await tg.client.get_me()
+    log.warning("Send /start to @%s in Telegram now, so it can message you (waiting %d minutes)",
+                me.username, wait // 60)
+    try:
+        await asyncio.wait_for(done, wait)
+        log.info("The bot can message you now")
+    except asyncio.TimeoutError:
+        log.warning("No /start arrived; run check again to retry")
+    finally:
+        tg.client.remove_event_handler(on_message)
 
 
 async def check(config):
@@ -50,11 +75,12 @@ async def check(config):
     else:
         immich = None
         log.warning("IMMICH_API_KEY is not set, so backups cannot ask Immich for a database dump")
-    if not config.owner_id:
-        log.warning("TG_OWNER_ID is not set, so the bot sends no messages; see the setup guide")
-    elif owner_peer(config) is None:
-        log.warning("The bot cannot message you yet: start the service and send /start to the bot")
     async with Telegram(config) as tg:
+        if not config.owner_id:
+            log.warning("TG_OWNER_ID is not set, so the bot sends no messages. Send /start to the "
+                        "bot while the service runs to learn your user ID.")
+        elif owner_peer(config) is None:
+            await wait_for_owner(config, tg)
         await Notifier(config, tg, immich).send("info", "Test notification from immich-telegram-backup")
     log.info("Sent a test notification to the bot's owner and Immich, where configured")
 

@@ -78,7 +78,8 @@ You need Docker (or Podman with `ENGINE=podman`) on the machine that runs Immich
    3. Send `/start` again. The bot now answers only you, and can message you: a bot may only
       write to people who have written to it first.
 
-   `./immich-backup check` sends a test notification to Telegram and Immich.
+   Without the service, `./immich-backup check` does step 3: it waits for your `/start`. It also
+   sends a test notification to Telegram and Immich.
 
 Keep the passphrase, API ID and hash, bot token and channel ID in a password manager. You need all
 of them to restore on a new machine.
