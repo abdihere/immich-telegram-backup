@@ -1,4 +1,6 @@
 """A fake channel and a fake Immich server for the tests."""
+import asyncio
+import inspect
 import json
 import os
 import shutil
@@ -28,10 +30,14 @@ class FakeTelegram:
         shutil.copy(path, self.root / str(self.last))
         size = Path(path).stat().st_size
         self.sent += size
-        self.names[self.last] = (name, caption)
+        msg_id = self.last
+        self.names[msg_id] = (name, caption)
+        await asyncio.sleep(0)  # let other uploads run, like a real network would
         if progress:
-            progress(size, size)
-        return self.last
+            r = progress(size, size)
+            if inspect.isawaitable(r):
+                await r
+        return msg_id
 
     async def download(self, msg_id, path):
         if not (self.root / str(msg_id)).exists():

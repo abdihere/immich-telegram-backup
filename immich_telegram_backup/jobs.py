@@ -1,4 +1,5 @@
 """Backup and upload jobs with status and notifications, for the command line and the service."""
+import contextlib
 import datetime as dt
 import logging
 
@@ -28,6 +29,18 @@ def describe(result):
         if len(warnings) > 5:
             text += f"\n… and {len(warnings) - 5} more (see `status`)"
     return text
+
+
+@contextlib.asynccontextmanager
+async def extra_connections(config, tg):
+    """More Telegram connections for PARALLEL_UPLOADS; each connection is limited in speed."""
+    from .telegram import Telegram
+    async with contextlib.AsyncExitStack() as stack:
+        extra = []
+        if isinstance(tg, Telegram):
+            for i in range(2, config.parallel_uploads + 1):
+                extra.append(await stack.enter_async_context(Telegram(config, session=f"upload{i}.session")))
+        yield extra
 
 
 async def _report(notifier, results):
@@ -74,7 +87,10 @@ async def backup(config, tg, immich, notifier, status, upload=True, reason="manu
     async def work(db, key, mode):
         status.write(phase="snapshot")
         await make_snapshot(config, db, immich)
-        return await Uploader(config, db, key, mode, tg, status).run() if upload else []
+        if not upload:
+            return []
+        async with extra_connections(config, tg) as extra:
+            return await Uploader(config, db, key, mode, tg, status, extra).run()
     work.tg = tg
     return await _run(config, status, notifier, "backup" if upload else "snapshot", reason, work)
 
@@ -82,7 +98,8 @@ async def backup(config, tg, immich, notifier, status, upload=True, reason="manu
 async def upload(config, tg, notifier, status, reason="manual"):
     """Upload unfinished snapshots. Returns the results (empty if there was nothing to do)."""
     async def work(db, key, mode):
-        return await Uploader(config, db, key, mode, tg, status).run()
+        async with extra_connections(config, tg) as extra:
+            return await Uploader(config, db, key, mode, tg, status, extra).run()
     work.tg = tg
     return await _run(config, status, notifier, "upload", reason, work)
 

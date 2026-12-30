@@ -81,8 +81,9 @@ refer to it. Files above 1 GiB are split into parts (Telegram allows bots 2 GB p
 smaller parts lose less when an upload is interrupted). Each part is recorded as soon as it is
 uploaded, so an interrupted upload continues with the next part. Telegram limits how many messages a
 bot may send to a channel (about 20 a minute), which matters only for many small files; the upload
-speed of the connection is usually the real limit. Uploads can run in parallel (1 to 3) and can be
-capped in speed.
+speed of the connection is usually the real limit. Uploads can run in parallel (`PARALLEL_UPLOADS`, 1
+to 4, each over its own connection, since Telegram connections are often limited one by one) and
+can be capped in speed (`UPLOAD_LIMIT`).
 
 Two modes, chosen per installation at the first backup and recorded in the index. Changing mode
 later means uploading everything again.

@@ -4,6 +4,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -286,6 +287,47 @@ class CoreTest(CoreBase):
     def test_no_plaintext_in_channel_for_dump_and_index(self):
         self.backup()
         self.assertNotIn(b"dump 1 ", self.tg.contents())
+
+
+class ParallelTest(CoreTest):
+    """Every core test again, with three upload workers."""
+
+    async def _backup(self, upload=True):
+        db, key, mode = await open_state(self.config, self.tg)
+        try:
+            snap = await make_snapshot(self.config, db, self.immich)
+            results = (await Uploader(self.config, db, key, mode, self.tg, extra=[self.tg, self.tg]).run()
+                       if upload else [])
+        finally:
+            db.close()
+        return snap, [w for r in results for w in r["warnings"]]
+
+    def upload(self):
+        async def go():
+            db, key, mode = await open_state(self.config, self.tg)
+            try:
+                results = await Uploader(self.config, db, key, mode, self.tg, extra=[self.tg, self.tg]).run()
+            finally:
+                db.close()
+            return [w for r in results for w in r["warnings"]]
+        return self.run_async(go())
+
+    def test_identical_files_uploaded_once_by_parallel_workers(self):
+        data = os.urandom(50_000)
+        for i in range(9):
+            self.write(f"upload/u2/same{i}.jpg", data)
+        self.backup()
+        db = self.db()
+        self.assertEqual(db.execute("SELECT count(*) FROM contents WHERE size = 50000").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT count(*) FROM parts p JOIN contents c ON c.id = p.content "
+                                    "WHERE c.size = 50000").fetchone()[0], 1)
+        self.assert_restores()
+
+    def test_speed_limit(self):
+        self.config.upload_limit = 4 * 1024  # 4 MiB/s; the library is about 7.3 MiB
+        started = time.monotonic()
+        self.backup()
+        self.assertGreater(time.monotonic() - started, 1.0)
 
 
 class PlainModeTest(CoreTest):

@@ -1,5 +1,6 @@
 """Snapshots: a database dump plus every file in the library, uploaded one message per file."""
 import asyncio
+import collections
 import contextlib
 import datetime as dt
 import fcntl
@@ -201,11 +202,30 @@ class Progress:
                      f", about {dt.timedelta(seconds=int(left))} left" if left is not None else "")
 
 
+class Limiter:
+    """Caps the upload speed shared by all connections (bytes per second)."""
+
+    def __init__(self, rate):
+        self.rate, self.allowance, self.last = rate, 0.0, time.monotonic()
+
+    async def consume(self, n):
+        t = time.monotonic()
+        self.allowance = min(self.rate, self.allowance + (t - self.last) * self.rate)
+        self.last = t
+        self.allowance -= n
+        if self.allowance < 0:
+            await asyncio.sleep(-self.allowance / self.rate)
+
+
 class Uploader:
-    def __init__(self, config, db, key, mode, tg, status=None):
+    def __init__(self, config, db, key, mode, tg, status=None, extra=()):
+        """extra: more Telegram connections, to upload several files at once."""
         self.config, self.db, self.key, self.mode, self.tg = config, db, key, mode, tg
         self.status = status or Status(config.state)
         self.tmp = config.state / "upload.tmp"
+        self.workers = [(tg, self.tmp)] + [(c, config.state / f"upload{i}.tmp") for i, c in enumerate(extra, 2)]
+        self.locks = collections.defaultdict(asyncio.Lock)  # per content, across workers
+        self.limiter = Limiter(config.upload_limit * 1024) if config.upload_limit else None
         self.progress = None
         self.new_files = self.new_bytes = 0
         # Immich keeps a .immich file in each of its folders: if they vanish, the disk is gone
@@ -229,41 +249,45 @@ class Uploader:
     def _on_bytes(self):
         last = [0]
 
-        def callback(sent, total):
+        async def callback(sent, total):
+            delta, last[0] = sent - last[0], sent
             if self.progress:
-                self.progress.sent += sent - last[0]
-            last[0] = sent
+                self.progress.sent += delta
+            if self.limiter:
+                await self.limiter.consume(delta)
         return callback
 
-    async def store(self, path, name, caption="", encrypt=None):
+    async def store(self, path, name, caption="", encrypt=None, worker=None):
         """Make sure the content of path is in the channel. Returns its content ID."""
+        conn, tmp = worker or self.workers[0]
         for attempt in range(3):
             st = path.stat()
             sha256, sha1 = await asyncio.to_thread(hash_file, path)
-            row = self.db.execute("SELECT id, complete FROM contents WHERE sha256 = ?", (sha256,)).fetchone()
-            if row and row[1]:
-                return row[0]
-            if row:
-                content = row[0]
-            else:
+            async with self.locks[sha256]:  # another worker may be storing the same content
+                row = self.db.execute("SELECT id, complete FROM contents WHERE sha256 = ?", (sha256,)).fetchone()
+                if row and row[1]:
+                    return row[0]
+                if row:
+                    content = row[0]
+                else:
+                    with self.db:
+                        content = self.db.execute(
+                            "INSERT INTO contents(sha256, sha1, size, encrypted) VALUES(?, ?, ?, ?)",
+                            (sha256, sha1, st.st_size, int(self.mode == "encrypted" if encrypt is None
+                                                           else encrypt))).lastrowid
+                try:
+                    await self._upload_parts(path, st, content, name, caption, conn, tmp)
+                    self.new_files += 1
+                    self.new_bytes += st.st_size
+                except FileChanged:
+                    log.warning("%s changed while it was uploaded; trying again", path)
+                    continue
                 with self.db:
-                    content = self.db.execute(
-                        "INSERT INTO contents(sha256, sha1, size, encrypted) VALUES(?, ?, ?, ?)",
-                        (sha256, sha1, st.st_size, int(self.mode == "encrypted" if encrypt is None
-                                                       else encrypt))).lastrowid
-            try:
-                await self._upload_parts(path, st, content, name, caption)
-                self.new_files += 1
-                self.new_bytes += st.st_size
-            except FileChanged:
-                log.warning("%s changed while it was uploaded; trying again", path)
-                continue
-            with self.db:
-                self.db.execute("UPDATE contents SET complete = 1 WHERE id = ?", (content,))
-            return content
+                    self.db.execute("UPDATE contents SET complete = 1 WHERE id = ?", (content,))
+                return content
         raise FileChanged(path)
 
-    async def _upload_parts(self, path, st, content, name, caption):
+    async def _upload_parts(self, path, st, content, name, caption, conn, tmp):
         encrypted, whole = self.db.execute(
             "SELECT encrypted, sha256 FROM contents WHERE id = ?", (content,)).fetchone()
         done = {n for n, in self.db.execute("SELECT n FROM parts WHERE content = ?", (content,))}
@@ -283,12 +307,12 @@ class Uploader:
                 with open(path, "rb") as src:
                     src.seek(offset)
                     if encrypted:
-                        with open(self.tmp, "wb") as out:
-                            return encrypt_stream(self.key, src, out, length), self.tmp
+                        with open(tmp, "wb") as out:
+                            return encrypt_stream(self.key, src, out, length), tmp
                     if count == 1:
                         return hashlib.file_digest(src, "sha256").hexdigest(), path
                     digest = hashlib.sha256()
-                    with open(self.tmp, "wb") as out:
+                    with open(tmp, "wb") as out:
                         left = length
                         while left:
                             data = src.read(min(1024 * 1024, left))
@@ -297,7 +321,7 @@ class Uploader:
                             digest.update(data)
                             out.write(data)
                             left -= len(data)
-                    return digest.hexdigest(), self.tmp
+                    return digest.hexdigest(), tmp
 
             try:
                 sha, upload_path = await asyncio.to_thread(prepare)
@@ -306,8 +330,8 @@ class Uploader:
             self._unchanged(path, st)
             if count == 1 and sha != whole:
                 raise FileChanged(path)
-            msg_id = await self.tg.upload(upload_path, part_name, part_caption, self._on_bytes())
-            self.tmp.unlink(missing_ok=True)
+            msg_id = await conn.upload(upload_path, part_name, part_caption, self._on_bytes())
+            tmp.unlink(missing_ok=True)
             if upload_path == path:
                 self._unchanged(path, st)
             with self.db:
@@ -321,6 +345,35 @@ class Uploader:
             raise FileChanged(path) from None
         if (now_st.st_size, now_st.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
             raise FileChanged(path)
+
+    async def _file(self, snap, path_id, rel, size, mtime, worker, warnings):
+        path = self.config.library / rel
+        try:
+            st = path.stat()
+            content = await self.store(path, Path(rel).name, rel, worker=worker)
+        except (FileNotFoundError, FileChanged) as e:
+            self.check_library()  # a vanished disk must not look like deleted files
+            gone = isinstance(e, FileNotFoundError) or not path.exists()
+            warnings.append(f"{rel}: {'deleted' if gone else 'kept changing'} before it was "
+                            "uploaded; left out of this snapshot")
+            with self.db:
+                self.db.execute("DELETE FROM entries WHERE snapshot = ? AND path = ?", (snap, path_id))
+            return
+        except OSError as e:
+            self.check_library()
+            if not isinstance(e, PermissionError):
+                raise BackupError(f"cannot read {rel}: {e.strerror or e}") from e
+            warnings.append(f"{rel}: {e.strerror}; left out of this snapshot")
+            with self.db:
+                self.db.execute("DELETE FROM entries WHERE snapshot = ? AND path = ?", (snap, path_id))
+            return
+        with self.db:
+            self.db.execute("UPDATE entries SET content = ?, size = ?, mtime_ns = ? "
+                            "WHERE snapshot = ? AND path = ?",
+                            (content, st.st_size, st.st_mtime_ns, snap, path_id))
+            self.db.execute("INSERT OR REPLACE INTO hashcache VALUES(?, ?, ?, ?)",
+                            (path_id, st.st_size, st.st_mtime_ns, content))
+        self.progress.file_done(size)
 
     async def publish_index(self, snap):
         count, size = self.db.execute(
@@ -364,39 +417,23 @@ class Uploader:
         self.progress = Progress(snap, len(todo), sum(t[2] for t in todo), self.status)
         if todo:
             log.info("Snapshot %d: %d files (%s) to check or upload", snap, len(todo), human(self.progress.size))
-        last_index = time.monotonic()
-        for path_id, rel, size, mtime in todo:
-            await self.wait_while_paused()
-            path = self.config.library / rel
-            try:
-                st = path.stat()
-                content = await self.store(path, Path(rel).name, rel)
-            except (FileNotFoundError, FileChanged) as e:
-                self.check_library()  # a vanished disk must not look like deleted files
-                gone = isinstance(e, FileNotFoundError) or not path.exists()
-                warnings.append(f"{rel}: {'deleted' if gone else 'kept changing'} before it was "
-                                "uploaded; left out of this snapshot")
-                with self.db:
-                    self.db.execute("DELETE FROM entries WHERE snapshot = ? AND path = ?", (snap, path_id))
-                continue
-            except OSError as e:
-                self.check_library()
-                if not isinstance(e, PermissionError):
-                    raise BackupError(f"cannot read {rel}: {e.strerror or e}") from e
-                warnings.append(f"{rel}: {e.strerror}; left out of this snapshot")
-                with self.db:
-                    self.db.execute("DELETE FROM entries WHERE snapshot = ? AND path = ?", (snap, path_id))
-                continue
-            with self.db:
-                self.db.execute("UPDATE entries SET content = ?, size = ?, mtime_ns = ? "
-                                "WHERE snapshot = ? AND path = ?",
-                                (content, st.st_size, st.st_mtime_ns, snap, path_id))
-                self.db.execute("INSERT OR REPLACE INTO hashcache VALUES(?, ?, ?, ?)",
-                                (path_id, st.st_size, st.st_mtime_ns, content))
-            self.progress.file_done(size)
-            if time.monotonic() - last_index > INDEX_EVERY:
-                await self.publish_index(snap)
-                last_index = time.monotonic()
+        queue = collections.deque(todo)
+        index_due = [time.monotonic() + INDEX_EVERY]
+
+        async def work(worker):
+            while queue:
+                await self.wait_while_paused()
+                await self._file(snap, *queue.popleft(), worker, warnings)
+                if time.monotonic() > index_due[0]:
+                    index_due[0] = time.monotonic() + INDEX_EVERY
+                    await self.publish_index(snap)
+
+        try:
+            async with asyncio.TaskGroup() as group:  # one failure cancels the other workers
+                for worker in self.workers[:max(1, len(todo))]:
+                    group.create_task(work(worker))
+        except ExceptionGroup as e:
+            raise e.exceptions[0] from None
 
         with self.db:
             self.db.execute("UPDATE snapshots SET status = 'complete', completed = ?, warnings = ? "

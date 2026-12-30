@@ -100,7 +100,9 @@ of them to restore on a new machine.
 
 Immich has to be running for a snapshot; uploading and restoring do not need it. The first upload
 of a large library can take days: it can be interrupted at any time and continues with
-`immich-backup upload`, or by itself when the service runs. Each upload needs free space in the
+`immich-backup upload`, or by itself when the service runs. If one connection to Telegram is slow,
+`PARALLEL_UPLOADS=3` uploads three files at once over separate connections; `UPLOAD_LIMIT` caps
+the speed so the line stays usable. Each upload needs free space in the
 state folder (`~/.local/state/immich-telegram-backup`) for one part (up to 1 GiB).
 
 ## The service and the bot

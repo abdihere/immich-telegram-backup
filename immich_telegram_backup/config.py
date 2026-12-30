@@ -31,6 +31,8 @@ class Config:
     backup_after_days: int = 0    # service: back up when Immich comes up and the newest snapshot is older
     daily_at: tuple | None = None  # service: (hour, minute) to back up every day while Immich runs
     stale_warn_days: int = 14     # service: warn when the newest complete snapshot is older
+    parallel_uploads: int = 1     # files uploaded at once, each over its own connection
+    upload_limit: int = 0         # KiB/s for all uploads together; 0: no limit
 
     def require(self, *names):
         missing = [n for n in names if not getattr(self, n)]
@@ -84,6 +86,8 @@ def load(env=None):
     if mode and mode not in MODES:
         raise BackupError(f"BACKUP_MODE must be one of {', '.join(MODES)}")
     dirs = [d.strip().strip("/") for d in env.get("BACKUP_DIRS", "").split(",") if d.strip()]
+    if not 1 <= _int(env, "PARALLEL_UPLOADS", 1) <= 4:
+        raise BackupError("PARALLEL_UPLOADS must be between 1 and 4")
     return Config(
         passphrase=env.get("BACKUP_PASSPHRASE", ""),
         api_id=_int(env, "TG_API_ID"),
@@ -105,6 +109,8 @@ def load(env=None):
         backup_after_days=_int(env, "AUTO_BACKUP_AFTER_DAYS"),
         daily_at=_time(env, "AUTO_BACKUP_DAILY"),
         stale_warn_days=_int(env, "STALE_WARN_DAYS", 14),
+        parallel_uploads=_int(env, "PARALLEL_UPLOADS", 1),
+        upload_limit=_int(env, "UPLOAD_LIMIT", 0),
     )
 
 
