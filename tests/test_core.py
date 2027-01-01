@@ -374,9 +374,10 @@ class CryptoTest(unittest.TestCase):
     def test_truncation_detected(self):
         import io
         enc = self.roundtrip(os.urandom(2 * crypto.SEGMENT))
-        cut = enc[:len(crypto.MAGIC) + 16 + crypto.SEGMENT + crypto.OVERHEAD]  # drop the last segment
-        with self.assertRaises(BackupError):
-            crypto.decrypt_stream(self.key, io.BytesIO(cut), io.BytesIO())
+        head = len(crypto.MAGIC) + 16
+        for length in (head, head + 3, head + crypto.SEGMENT + crypto.OVERHEAD):
+            with self.assertRaises(BackupError):
+                crypto.decrypt_stream(self.key, io.BytesIO(enc[:length]), io.BytesIO())
 
 
 class ConfigTest(unittest.TestCase):
@@ -393,6 +394,10 @@ class ConfigTest(unittest.TestCase):
     def test_load(self):
         c = configuration.load({"TG_API_ID": "12", "BACKUP_DIRS": "upload, /library/", "BACKUP_MODE": "Plain"})
         self.assertEqual((c.api_id, c.dirs, c.mode), (12, ["upload", "library"], "plain"))
+        self.assertFalse(c.library_writable)
+        c = configuration.load({"LIBRARY_WRITABLE": "true", "IMMICH_MEDIA_LOCATION": "/custom/"})
+        self.assertTrue(c.library_writable)
+        self.assertEqual(c.media_location, "/custom")
         with self.assertRaises(BackupError):
             configuration.load({"BACKUP_MODE": "zip"})
         with self.assertRaises(BackupError):

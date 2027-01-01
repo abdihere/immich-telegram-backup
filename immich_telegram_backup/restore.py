@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from . import BackupError
@@ -24,10 +25,9 @@ async def load_index(config, tg, work, index_msg=None):
     dest = work / "index.db"
     local = config.state / "index.db"
     if index_msg is None and local.exists():
-        src = sqlite3.connect(f"file:{local}?mode=ro", uri=True)
-        with sqlite3.connect(dest) as copy:
-            src.backup(copy)
-        src.close()
+        with closing(sqlite3.connect(local.resolve().as_uri() + "?mode=ro", uri=True)) as src:
+            with closing(sqlite3.connect(dest)) as copy:
+                src.backup(copy)
     else:
         msg_id = index_msg or await tg.pinned()
         if not msg_id:
@@ -37,7 +37,11 @@ async def load_index(config, tg, work, index_msg=None):
         idx.import_(raw, config.passphrase, dest)
         raw.unlink()
     db = idx.connect(dest)
-    key, _ = idx.setup(db, config.passphrase, "")
+    try:
+        key, _ = idx.setup(db, config.passphrase, "")
+    except Exception:
+        db.close()
+        raise
     return db, key
 
 
@@ -55,11 +59,12 @@ def pick_snapshot(db, snapshot=None):
     return snapshot
 
 
-async def fetch(tg, db, key, content, work):
+async def fetch(tg, db, key, content, work, expected_sha1=None):
     """Download one content into a file in work/ and check it. Returns the file."""
     sha256, encrypted = db.execute("SELECT sha256, encrypted FROM contents WHERE id = ?", (content,)).fetchone()
     out_path, part_path = work / f"content-{content}", work / "part"
     whole = hashlib.sha256()
+    asset = hashlib.sha1() if expected_sha1 is not None else None
     with open(out_path, "wb") as out:
         for n, msg_id, size, part_sha in db.execute(
                 "SELECT n, msg_id, size, sha256 FROM parts WHERE content = ? ORDER BY n", (content,)).fetchall():
@@ -73,6 +78,8 @@ async def fetch(tg, db, key, content, work):
                     def write(self, data):
                         self.digest.update(data)
                         whole.update(data)
+                        if asset is not None:
+                            asset.update(data)
                         out.write(data)
 
                 tee = Tee()
@@ -88,6 +95,8 @@ async def fetch(tg, db, key, content, work):
             part_path.unlink()
     if whole.hexdigest() != sha256:
         raise BackupError("a restored file does not match its checksum")
+    if asset is not None and asset.hexdigest() != expected_sha1:
+        raise BackupError("the download does not match Immich's checksum")
     return out_path
 
 
@@ -96,6 +105,7 @@ async def restore(config, tg, target, snapshot=None, prefix="", index_msg=None):
     target.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".restore-", dir=target))
     problems = []
+    db = None
     try:
         db, key = await load_index(config, tg, work, index_msg)
         snap = pick_snapshot(db, snapshot)
@@ -149,7 +159,8 @@ async def restore(config, tg, target, snapshot=None, prefix="", index_msg=None):
             for d in MARKER_DIRS:
                 (target / d).mkdir(exist_ok=True)
                 (target / d / ".immich").touch()
-        db.close()
     finally:
+        if db is not None:
+            db.close()
         shutil.rmtree(work, ignore_errors=True)
     return problems

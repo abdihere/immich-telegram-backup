@@ -5,8 +5,8 @@ channel. Each backup is a snapshot: a fresh database dump made by Immich plus ev
 video, so a whole gallery can be rebuilt from the channel and a passphrase.
 
 > **Work in progress.** Working: snapshots, uploads, resuming, restoring, a Telegram bot,
-> notifications in Telegram and Immich, automatic backups, verifying and retention. Planned:
-> healing a damaged library and a web UI; see [docs/DESIGN.md](docs/DESIGN.md).
+> notifications in Telegram and Immich, automatic backups, verifying, retention and library
+> repair. See the [roadmap](docs/DESIGN.md#roadmap) for the web UI and publishing plans.
 
 Telegram is not a backup service and can remove channels or accounts. Keep another copy
 elsewhere.
@@ -47,7 +47,7 @@ You need Docker (or Podman with `ENGINE=podman`) on the machine that runs Immich
    `-1001234567890`.
 5. **Immich API key:** in Immich, *Account Settings → API Keys → New API Key*, with the
    permissions `job.create`, `maintenance` and `queue.read`, and for notifications in Immich also
-   `user.read` and `notification.create`. Use an admin account.
+   `user.read` and `notification.create`. Add `asset.read` for library repair. Use an admin account.
 6. **Settings:**
 
    ```bash
@@ -95,6 +95,7 @@ of them to restore on a new machine.
 | `immich-backup restore DIR` | Restore the newest snapshot into DIR |
 | `immich-backup check` | Test the settings and send a test notification |
 | `immich-backup verify` | Check that every message is in the channel; download and check a sample |
+| `immich-backup heal` | Preview repairs to the live library. Use `heal --yes` to apply them |
 | `immich-backup prune` | Show what the retention policy removes; `prune --yes` removes it |
 | `immich-backup confirm ID` | Confirm a snapshot the mass-deletion guard flagged |
 | `immich-backup service start` | Start the service (also `stop`, `restart`, `logs`, `status`) |
@@ -132,6 +133,38 @@ A new snapshot that lacks more than `GUARD_PERCENT` (10) of the previous snapsho
 flagged, for example when only half of a disk was mounted or files were deleted by mistake. You
 get a message, and pruning stops until you `confirm` the snapshot. The older snapshots still hold
 the files, so restore them from there if the deletion was not meant.
+
+## Repair missing or damaged originals
+
+Use `heal` while Immich is running and its database is healthy. You need a complete snapshot
+and an admin API key with `maintenance` and `asset.read`. The command uses exact path searches
+available in Immich 3.2 and later. If paths in Immich's [integrity reports](https://docs.immich.app/administration/system-integrity/)
+start with a different media folder, set `IMMICH_MEDIA_LOCATION` to that prefix in `.env`.
+For example, use `upload` for `upload/library/admin/photo.jpg`. The default is `/data`.
+
+```bash
+./immich-backup heal                         # preview only
+./immich-backup heal --reports-only          # faster, only files reported by Immich
+./immich-backup heal --path upload/USER_ID/  # limit the preview to a path prefix
+```
+
+The full preview reads Immich's existing reports and hashes files in the newest complete
+snapshot, even if their sizes and timestamps match. This can take a while. For each suspected
+problem, it checks which original Immich still expects at that path. It uses Immich's checksum
+to find the right version across snapshots, even if the file had a different name.
+It skips untracked files, deleted assets, external libraries, and assets the key cannot see.
+
+Review the preview, then set `LIBRARY_WRITABLE=true` in `.env` and repeat the command with
+`--yes`, keeping the same filters. For example, `./immich-backup heal --path upload/USER_ID/ --yes`.
+This recomputes the plan. Only that command mounts the library read-write. The affected
+folder must have its Immich mount marker and share a filesystem that supports hard links
+with the root of `UPLOAD_LOCATION`. Allow temporary space for a file and one downloaded part.
+
+Each replacement is downloaded and verified before the original is moved. Damaged files
+stay under `UPLOAD_LOCATION/.immich-quarantine-*/`, with their relative paths intact.
+The command prints the quarantine directory and leaves it for you to review. It never changes
+Immich's database. Refresh the integrity reports in Immich after repair. If the database
+itself is damaged, see [Restore](#restore).
 
 ## The service and the bot
 

@@ -1,6 +1,6 @@
 # Design
 
-This document describes where the project is going. Steps 1 and 2 of the [Roadmap](#roadmap)
+This document describes where the project is going. Steps 1 through 4 of the [Roadmap](#roadmap)
 are implemented; the rest is planned.
 
 ## Goals
@@ -29,7 +29,7 @@ One long-running container. It contains:
 It talks to Immich only through Immich's HTTP API with a scoped API key: no database password,
 no `pg_dump`, no Docker socket. It needs these permissions: `job.create` (to start a database
 dump), `maintenance` (to list dumps and read integrity reports), `queue.read` (to see when the dump
-is done) and, for notifications, `user.read` and `notification.create`.
+is done), `asset.read` for healing, and `user.read` and `notification.create` for notifications.
 
 The container's life is separate from Immich's. It keeps running when Immich is stopped, so the
 web UI and bot stay available, and an upload that started while Immich was running can finish
@@ -37,8 +37,8 @@ after Immich stops. Its state lives in its own volume, not on the photo disk.
 
 The library is mounted read-only, with `rslave` propagation so that the disk can still be
 unmounted while the tool is idle. If the library disappears during a run, the run pauses and
-resumes when it comes back. Restore and heal write to the library, so they are only available
-when `LIBRARY_WRITABLE=true` and the library is mounted read-write.
+resumes when it comes back. Restore writes to a separately mounted destination. Only
+`heal --yes` with `LIBRARY_WRITABLE=true` mounts the library itself read-write.
 
 ## Snapshots
 
@@ -147,12 +147,15 @@ unfinished snapshots are never pruned.
 
 While Immich keeps running:
 
-- What is damaged comes from Immich's integrity reports (`missing_file`, `checksum_mismatch`) and
-  from comparing the library with the newest manifest.
+- `heal` reads Immich's integrity reports (`missing_file`, `checksum_mismatch`, `untracked_file`)
+  and compares the library with the newest complete manifest unless given `--reports-only`.
+- For each candidate, an exact path search in Immich checks whether there is still a unique
+  active internal original. This avoids undoing intentional deletions or moves.
 - The good copy is found by SHA-1, the checksum Immich keeps for every asset, so it is found even
   if the asset's path has changed since.
-- First a preview, then apply. A damaged file is moved to a quarantine folder, never overwritten
-  or deleted.
+- First a preview, then `--yes` to apply. After the download passes the restore checks,
+  the command rechecks Immich and the local path. A damaged file is moved to a private
+  quarantine directory. The verified copy is linked into place only if the path is free.
 - Untracked files (on disk but unknown to Immich) are only reported.
 - A damaged database is fixed by restoring a snapshot's dump; files are not touched.
 
@@ -182,6 +185,6 @@ LAN, which requires a password; it refuses to start without one. HTTPS is left t
    resume, restore from the CLI. **Done.**
 2. Notifications: Telegram bot and Immich, the service with its triggers. **Done.**
 3. Retention: prune, mass-deletion guard, verify. **Done.**
-4. Heal.
+4. Heal from the CLI. **Done.**
 5. Web UI.
 6. Publishing: Compose examples, CI, container image for amd64 and arm64, setup and restore guides.

@@ -7,6 +7,7 @@ import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from immich_telegram_backup import BackupError
 
@@ -72,6 +73,7 @@ class FakeImmich:
         self.library, self.api_key = library, api_key
         self.dump_count, self.fail_dumps, self.requests = 0, False, []
         self.down, self.notifications = False, []
+        self.reports, self.assets = {}, []
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -105,6 +107,22 @@ class FakeImmich:
                     return self.reply(200, {"name": "backupDatabase", "isPaused": False, "statistics": stats})
                 if method == "GET" and self.path == "/api/users/me":
                     return self.reply(200, {"id": "user-1", "name": "Admin"})
+                if method == "GET" and self.path.startswith("/api/admin/integrity/report?"):
+                    params = parse_qs(urlsplit(self.path).query)
+                    kind = params["type"][0]
+                    paths = fake.reports.get(kind, [])
+                    offset = int(params.get("cursor", ["0"])[0])
+                    # Deliberately paginate every item.
+                    result = {"items": [{"type": kind, "path": p, "id": str(offset)}
+                                        for p in paths[offset:offset + 1]]}
+                    if offset + 1 < len(paths):
+                        result["nextCursor"] = str(offset + 1)
+                    return self.reply(200, result)
+                if method == "POST" and self.path == "/api/search/metadata":
+                    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    path = body["filter"]["originalPath"]["eq"]
+                    items = [asset for asset in fake.assets if asset["originalPath"] == path]
+                    return self.reply(200, {"assets": {"items": items[:body["size"]], "nextCursor": None}})
                 if method == "POST" and self.path == "/api/admin/notifications":
                     length = int(self.headers.get("Content-Length", 0))
                     fake.notifications.append(json.loads(self.rfile.read(length)))

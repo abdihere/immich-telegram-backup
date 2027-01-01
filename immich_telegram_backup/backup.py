@@ -68,7 +68,11 @@ async def open_state(config, tg=None):
             finally:
                 raw.unlink(missing_ok=True)
     db = idx.connect(path)
-    key, mode = idx.setup(db, config.passphrase, config.mode)
+    try:
+        key, mode = idx.setup(db, config.passphrase, config.mode)
+    except Exception:
+        db.close()
+        raise
     return db, key, mode
 
 
@@ -178,11 +182,15 @@ class FileChanged(Exception):
 
 
 def hash_file(path):
-    sha256, sha1 = hashlib.sha256(), hashlib.sha1()
     with open(path, "rb") as f:
-        while data := f.read(1024 * 1024):
-            sha256.update(data)
-            sha1.update(data)
+        return hash_stream(f)
+
+
+def hash_stream(f):
+    sha256, sha1 = hashlib.sha256(), hashlib.sha1()
+    while data := f.read(1024 * 1024):
+        sha256.update(data)
+        sha1.update(data)
     return sha256.hexdigest(), sha1.hexdigest()
 
 

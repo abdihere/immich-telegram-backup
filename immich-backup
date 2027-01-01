@@ -5,6 +5,7 @@
 # immich-backup status          list snapshots
 # immich-backup check           test the settings and send a test notification
 # immich-backup verify          check that the backup in the channel is complete and readable
+# immich-backup heal [--yes]    preview repairs to the library; --yes applies them
 # immich-backup prune [--yes]   show what the retention policy removes; --yes removes it
 # immich-backup confirm ID      confirm a snapshot flagged as a mass deletion
 # immich-backup restore DIR [--snapshot ID] [--path PREFIX] [--index MESSAGE_ID]
@@ -24,6 +25,7 @@ UNIT=${IMMICH_UNIT:-immich}
 UPLOAD_UNIT=immich-telegram-upload
 IMAGE=immich-telegram-backup
 SERVICE=immich-telegram-backup
+write_library=false
 STATE_DIR=${STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/immich-telegram-backup}
 
 die() { echo "immich-backup: $*" >&2; exit 1; }
@@ -48,6 +50,12 @@ library_args() {
   local real mp src
   real=$(realpath -m "$UPLOAD_LOCATION")
   [ -d "$real" ] || die "$UPLOAD_LOCATION does not exist; is its disk mounted?"
+  if [ "$write_library" = true ]; then
+    # Never give write access to the disk's parent directory or to the service.
+    echo "--mount=type=bind,source=$real,target=/library"
+    echo "--env=LIBRARY=/library"
+    return
+  fi
   mp=$(findmnt -n -o TARGET -T "$real")
   src=$(dirname "$mp")
   if [ "$mp" = / ]; then src=$real; elif [ "$src" = / ]; then src=$mp; fi
@@ -104,6 +112,15 @@ case "${1:-backup}" in
   backup|upload)
     if service_running; then ask_service "${1:-backup}"; else run "${1:-backup}"; fi ;;
   snapshot|status|check|verify|prune|confirm) run "$@" ;;
+  heal)
+    for arg in "$@"; do
+      if [ "$arg" = --yes ]; then
+        grep -Eiq '^LIBRARY_WRITABLE=[[:space:]]*(true|yes|1|on)[[:space:]]*$' "$DIR/.env" ||
+          die "set LIBRARY_WRITABLE=true to apply repairs"
+        write_library=true
+      fi
+    done
+    run "$@" ;;
   restore)
     [ $# -ge 2 ] || die "usage: immich-backup restore DIR [--snapshot ID] [--path PREFIX] [--index MESSAGE_ID]"
     mkdir -p "$2"
@@ -146,5 +163,5 @@ case "${1:-backup}" in
       *) die "usage: immich-backup service start|stop|restart|logs|status" ;;
     esac ;;
   build) "$ENGINE" build -t "$IMAGE" "$DIR" ;;
-  *) sed -n '2,15s/^# //p' "${BASH_SOURCE[0]}"; exit 1 ;;
+  *) sed -n '2,16s/^# //p' "${BASH_SOURCE[0]}"; exit 1 ;;
 esac

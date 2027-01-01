@@ -71,6 +71,8 @@ def decrypt_stream(key, src, dst):
     stream_id, digest, n = head[len(MAGIC):], hashlib.sha256(), 0
     block = src.read(SEGMENT + OVERHEAD)
     while True:
+        if len(block) < OVERHEAD:
+            raise BackupError("truncated encrypted backup file")
         following = src.read(SEGMENT + OVERHEAD) if len(block) == SEGMENT + OVERHEAD else b""
         last = not following
         try:

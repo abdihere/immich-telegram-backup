@@ -1,17 +1,19 @@
 """Command line: python -m immich_telegram_backup COMMAND"""
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
 
-from . import BackupError, __version__, jobs, maintenance
+from . import BackupError, __version__, heal, jobs, maintenance
 from . import config as configuration
 from .backup import human, locked
 from .immich import Immich
 from .notify import Notifier, owner_peer, save_owner
-from .restore import restore
+from .restore import load_index, restore
 from .status import Status
 from .telegram import Telegram
 
@@ -192,6 +194,30 @@ async def restore_cmd(config, args):
             return await restore(config, tg, args.target, args.snapshot, args.path, args.index)
 
 
+async def heal_cmd(config, args):
+    config.require("passphrase", "immich_api_key")
+    if args.yes and not config.library_writable:
+        raise BackupError("set LIBRARY_WRITABLE=true to apply repairs")
+    immich = immich_client(config)
+    with locked(config.state), tempfile.TemporaryDirectory(dir=config.state) as work:
+        async with contextlib.AsyncExitStack() as stack:
+            tg = None
+            if not (config.state / "index.db").exists():
+                tg = await stack.enter_async_context(Telegram(config))
+            db, key = await load_index(config, tg, Path(work))
+            stack.callback(db.close)
+            plan = await heal.preview(config, db, immich, args.path, args.reports_only)
+            print(heal.describe(plan), flush=True)
+            if plan.repairs and args.yes:
+                if tg is None:
+                    tg = await stack.enter_async_context(Telegram(config))
+                repaired = await heal.apply(config, db, key, tg, immich, plan)
+                print(f"Repaired {repaired} of {len(plan.repairs)} files.")
+            elif plan.repairs:
+                print("No files changed. Set LIBRARY_WRITABLE=true and repeat with --yes to apply.")
+            return 2 if plan.problems else 0
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("telethon").setLevel(logging.WARNING)
@@ -204,6 +230,10 @@ def main(argv=None):
     sub.add_parser("upload", help="upload unfinished snapshots")
     sub.add_parser("status", help="list snapshots")
     sub.add_parser("verify", help="check that the backup in the channel is complete and readable")
+    h = sub.add_parser("heal", help="preview repairs to missing or damaged originals", allow_abbrev=False)
+    h.add_argument("--yes", action="store_true", help="apply repairs (requires LIBRARY_WRITABLE=true)")
+    h.add_argument("--path", default="", help="only paths starting with this, e.g. upload/<user id>/")
+    h.add_argument("--reports-only", action="store_true", help="skip the full comparison with the newest snapshot")
     p = sub.add_parser("prune", help="show what the retention policy (KEEP_*) removes; --yes removes it")
     p.add_argument("--yes", action="store_true", help="really remove it")
     c = sub.add_parser("confirm", help="confirm a snapshot flagged as a mass deletion")
@@ -228,6 +258,8 @@ def main(argv=None):
             return 2 if any(r["warnings"] for r in asyncio.run(upload_cmd(config))) else 0
         elif args.cmd == "verify":
             return 2 if asyncio.run(verify_cmd(config)) else 0
+        elif args.cmd == "heal":
+            return asyncio.run(heal_cmd(config, args))
         elif args.cmd == "prune":
             asyncio.run(prune_cmd(config, args.yes))
         elif args.cmd == "confirm":

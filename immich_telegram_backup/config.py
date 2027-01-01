@@ -22,6 +22,8 @@ class Config:
     mode: str = ""  # empty: whatever the index says, encrypted for a new backup
     dirs: list = field(default_factory=lambda: ["library", "upload", "profile"])
     library: Path = Path("/library")
+    library_writable: bool = False
+    media_location: str = "/data"  # Immich's internal path for UPLOAD_LOCATION
     state: Path = Path("/state")
     dump_timeout: int = 1800
     owner_id: int = 0             # the Telegram user the bot obeys and messages
@@ -109,6 +111,8 @@ def load(env=None):
         mode=mode,
         dirs=dirs or ["library", "upload", "profile"],
         library=Path(env.get("LIBRARY", "/library")),
+        library_writable=_bool(env, "LIBRARY_WRITABLE", False),
+        media_location=(env.get("IMMICH_MEDIA_LOCATION", "").strip() or "/data").rstrip("/"),
         state=Path(env.get("STATE", "/state")),
         dump_timeout=_int(env, "DUMP_TIMEOUT", 1800),
         owner_id=_int(env, "TG_OWNER_ID"),
