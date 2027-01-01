@@ -54,6 +54,7 @@ class Service:
         self.tg = self.notifier = None
         self.job = None              # the running asyncio task
         self.queued = None           # (kind, reason) waiting for Immich or the library
+        self.wakeup = asyncio.Event()
         self.immich_was_up = None
         self.last_failure = 0.0
         self.daily_done = None       # date of the last daily trigger
@@ -62,6 +63,11 @@ class Service:
     # ------------------------------------------------------------ main loop
 
     async def run(self):
+        from .web import Dashboard
+        with Dashboard(self):
+            await self.serve()
+
+    async def serve(self):
         self.requests.mkdir(exist_ok=True)
         async with Telegram(self.config, session="service.session") as tg:
             self.tg = tg
@@ -73,7 +79,11 @@ class Service:
                     await self.tick()
                 except Exception:
                     log.exception("Unexpected error in the service loop")
-                await asyncio.sleep(TICK)
+                try:
+                    await asyncio.wait_for(self.wakeup.wait(), TICK)
+                except TimeoutError:
+                    pass
+                self.wakeup.clear()
 
     async def immich_up(self):
         if not self.immich:
@@ -101,6 +111,8 @@ class Service:
         if self.busy():
             return
         lib = await self.library_ok()
+        if self.busy():  # a dashboard or bot command may have started during the disk check
+            return
         if self.queued:
             kind, reason = self.queued
             if lib and (kind != "backup" or up) or kind in ("verify", "prune"):
@@ -148,7 +160,7 @@ class Service:
             db.close()
         return bool(unfinished or flagged)
 
-    def start(self, kind, reason):
+    def start(self, kind, reason, preview=None):
         log.info("Starting %s: %s", kind, reason)
 
         async def job():
@@ -163,7 +175,8 @@ class Service:
                 if kind == "prune" or kind in ("backup", "upload") and self.config.auto_prune \
                         and not self.prune_blocked():
                     await jobs.prune(self.config, self.tg, self.notifier, self.status,
-                                     reason=reason if kind == "prune" else "after a backup")
+                                     reason=reason if kind == "prune" else "after a backup",
+                                     preview=preview)
             except Busy:
                 log.info("Another job is running; not starting %s", kind)
             except LibraryMissing:

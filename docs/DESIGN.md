@@ -1,6 +1,6 @@
 # Design
 
-This document describes where the project is going. Steps 1 through 4 of the [Roadmap](#roadmap)
+This document describes where the project is going. Steps 1 through 5 of the [Roadmap](#roadmap)
 are implemented; the rest is planned.
 
 ## Goals
@@ -37,8 +37,10 @@ after Immich stops. Its state lives in its own volume, not on the photo disk.
 
 The library is mounted read-only, with `rslave` propagation so that the disk can still be
 unmounted while the tool is idle. If the library disappears during a run, the run pauses and
-resumes when it comes back. Restore writes to a separately mounted destination. Only
-`heal --yes` with `LIBRARY_WRITABLE=true` mounts the library itself read-write.
+resumes when it comes back. CLI restore writes to a separately mounted destination. Web
+restores use a fresh directory in the state volume. A writable library requires
+`LIBRARY_WRITABLE=true` and either `heal --yes` or an explicit service opt-in with
+`WEB_ALLOW_HEAL=true`.
 
 ## Snapshots
 
@@ -176,8 +178,11 @@ is removed from the snapshot with a warning. The service verifies every `VERIFY_
 | Immich notifications | Snapshot complete or failed, and warnings such as an old last snapshot or a flagged mass deletion |
 | CLI | The same actions, run inside the container |
 
-The web UI listens on 127.0.0.1 by default. To reach it from other devices it can listen on the
-LAN, which requires a password; it refuses to start without one. HTTPS is left to a reverse proxy.
+The web UI listens on 127.0.0.1 port 8283 by default. Other bind addresses require a
+password. A reverse proxy can provide HTTPS. The dashboard serves local static assets and
+forwards API calls to the service event loop. Pruning and applying repairs need single-use
+preview tokens. The service checks retention again under the job lock and rechecks asset
+checksums and local files before applying repairs.
 
 ## Roadmap
 
@@ -186,5 +191,5 @@ LAN, which requires a password; it refuses to start without one. HTTPS is left t
 2. Notifications: Telegram bot and Immich, the service with its triggers. **Done.**
 3. Retention: prune, mass-deletion guard, verify. **Done.**
 4. Heal from the CLI. **Done.**
-5. Web UI.
+5. Web UI. **Done.**
 6. Publishing: Compose examples, CI, container image for amd64 and arm64, setup and restore guides.

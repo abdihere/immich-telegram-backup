@@ -30,6 +30,10 @@ STATE_DIR=${STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/immich-telegram-bac
 
 die() { echo "immich-backup: $*" >&2; exit 1; }
 
+setting_enabled() {
+  sed -n "s/^$1=//p" "$DIR/.env" | tail -n 1 | grep -Eiq '^[[:space:]]*(true|yes|1|on)[[:space:]]*$'
+}
+
 [ -f "$DIR/.env" ] || die "create $DIR/.env first (copy .env.example)"
 UPLOAD_LOCATION=$(sed -n 's/^UPLOAD_LOCATION=//p' "$DIR/.env")
 [ -n "$UPLOAD_LOCATION" ] || die "set UPLOAD_LOCATION in $DIR/.env"
@@ -51,7 +55,7 @@ library_args() {
   real=$(realpath -m "$UPLOAD_LOCATION")
   [ -d "$real" ] || die "$UPLOAD_LOCATION does not exist; is its disk mounted?"
   if [ "$write_library" = true ]; then
-    # Never give write access to the disk's parent directory or to the service.
+    # Never give write access to the disk's parent directory.
     echo "--mount=type=bind,source=$real,target=/library"
     echo "--env=LIBRARY=/library"
     return
@@ -115,8 +119,7 @@ case "${1:-backup}" in
   heal)
     for arg in "$@"; do
       if [ "$arg" = --yes ]; then
-        grep -Eiq '^LIBRARY_WRITABLE=[[:space:]]*(true|yes|1|on)[[:space:]]*$' "$DIR/.env" ||
-          die "set LIBRARY_WRITABLE=true to apply repairs"
+        setting_enabled LIBRARY_WRITABLE || die "set LIBRARY_WRITABLE=true to apply repairs"
         write_library=true
       fi
     done
@@ -151,6 +154,10 @@ case "${1:-backup}" in
     case "${2:-status}" in
       start)
         service_running && die "the service is running already"
+        if setting_enabled WEB_ALLOW_HEAL && ! grep -Eq '^WEB_PORT=[[:space:]]*0+[[:space:]]*$' "$DIR/.env"; then
+          setting_enabled LIBRARY_WRITABLE || die "web repair requires LIBRARY_WRITABLE=true"
+          write_library=true
+        fi
         "$ENGINE" rm -f "$SERVICE" >/dev/null 2>&1 || true
         build
         mapfile -t args < <(common_args)

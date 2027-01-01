@@ -143,10 +143,12 @@ async def verify(config, tg, notifier, status, reason="manual"):
     return await _run(config, status, notifier, "verify", reason, work)
 
 
-async def prune(config, tg, notifier, status, reason="manual"):
+async def prune(config, tg, notifier, status, reason="manual", preview=None):
     """Apply the retention policy. Returns the preview that was applied."""
     async def work(db, key, mode):
         status.write(phase="prune")
+        if preview is not None and maintenance.preview(db, maintenance.keep_policy(config)) != preview:
+            raise BackupError("the retention plan changed, preview it again")
         uploader = Uploader(config, db, key, mode, tg)
         latest = db.execute("SELECT max(id) FROM snapshots WHERE status = 'complete'").fetchone()[0]
         p = await maintenance.prune(config, db, tg, maintenance.keep_policy(config),

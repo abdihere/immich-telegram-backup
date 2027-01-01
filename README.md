@@ -4,9 +4,9 @@ Consistent, encrypted backups of an [Immich](https://immich.app) server in a pri
 channel. Each backup is a snapshot: a fresh database dump made by Immich plus every photo and
 video, so a whole gallery can be rebuilt from the channel and a passphrase.
 
-> **Work in progress.** Working: snapshots, uploads, resuming, restoring, a Telegram bot,
-> notifications in Telegram and Immich, automatic backups, verifying, retention and library
-> repair. See the [roadmap](docs/DESIGN.md#roadmap) for the web UI and publishing plans.
+> **Work in progress.** Manage backups from the command line, the
+> [web dashboard](#web-dashboard) or a Telegram bot. See the [roadmap](docs/DESIGN.md#roadmap)
+> for publishing plans.
 
 Telegram is not a backup service and can remove channels or accounts. Keep another copy
 elsewhere.
@@ -156,7 +156,7 @@ It skips untracked files, deleted assets, external libraries, and assets the key
 
 Review the preview, then set `LIBRARY_WRITABLE=true` in `.env` and repeat the command with
 `--yes`, keeping the same filters. For example, `./immich-backup heal --path upload/USER_ID/ --yes`.
-This recomputes the plan. Only that command mounts the library read-write. The affected
+This recomputes the plan. The service has a separate opt-in for web repairs. The affected
 folder must have its Immich mount marker and share a filesystem that supports hard links
 with the root of `UPLOAD_LOCATION`. Allow temporary space for a file and one downloaded part.
 
@@ -184,8 +184,37 @@ It:
 A backup requested while Immich is off (`/backup`) starts as soon as Immich is running. The
 service never starts or stops Immich itself.
 
-The disk holding the library can be unmounted while the service runs (when it is not uploading);
-the folder above the disk is mounted with propagation, so a remounted disk shows up again.
+With the default read-only mount, the disk holding the library can be unmounted while the
+service is idle. The folder above the disk is mounted with propagation, so a remounted disk
+shows up again.
+
+## Web dashboard
+
+While the service runs, open <http://127.0.0.1:8283> on the host. The dashboard shares the
+job lock and upload controls with the CLI and bot. It refreshes every three seconds.
+
+- **Overview** shows upload progress, speed and estimated time left. Start a backup, pause
+  after the current file, resume an upload or verify the channel.
+- **Snapshots** lists the history. Review flagged snapshots before confirming deletions.
+  **Restore** downloads a complete snapshot and its database dump into a new private folder
+  under `STATE_DIR` (default `~/.local/state/immich-telegram-backup`). Make room for the full
+  library and a temporary part. Without a local index, **Restore from pinned index** uses
+  the newest complete snapshot in Telegram. Use the CLI to choose another destination or
+  resume into an existing one.
+- **Recovery** shows restore results and library scans. Review the retention preview before
+  pruning. The service checks the plan again before removing anything.
+- **Activity** shows the latest 150 service log entries since startup.
+
+Library scans are read-only by default. To apply repairs from the dashboard, set both
+`WEB_ALLOW_HEAL=true` and `LIBRARY_WRITABLE=true` in `.env` and restart the service. This
+mounts the library itself read-write for the lifetime of the service. Stop the service before
+unmounting that disk. To keep the service read-only, use [CLI repair](#repair-missing-or-damaged-originals).
+
+Set `WEB_PORT=0` to disable the dashboard. Set `WEB_PASSWORD` to require a login with username
+`admin`, including on a shared local machine. With no password, anyone who can connect locally
+can run jobs. The service refuses a `WEB_HOST` other than `127.0.0.1` without a password.
+The dashboard serves plain HTTP. For remote access, keep it on loopback, set a password
+and put an HTTPS reverse proxy in front of it. Restart the service after changing settings.
 
 ## Restore
 

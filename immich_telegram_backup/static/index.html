@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Immich Backup</title>
+<link href="/style.css" rel="stylesheet"><script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+<div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#2858db"/><path d="M6 13 18 7l12 6-12 6z" fill="white"/><path d="m7 18 11 6 11-6M7 23l11 6 11-6" stroke="white" stroke-width="2" fill="none"/></svg>Immich Backup</div>
+<nav><a href="#overview">Overview</a><a href="#snapshots">Snapshots</a><a href="#recovery">Recovery</a><a href="#activity">Activity</a></nav>
+<span id="connection" class="tag">Connecting</span></div></header>
+<main class="wrap">
+<div class="bar title"><h1 id="heading">Overview</h1><button class="primary" data-action="backup"><span data-icon="cloud"></span>Back up now</button></div>
+<div role="alert" id="notice" hidden></div>
+<section id="overview">
+<div class="hero">
+<svg class="scene" viewBox="0 0 680 270" preserveAspectRatio="none" aria-hidden="true">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#d6e6ff"/><stop offset="1" stop-color="#fbfdff"/></linearGradient>
+<linearGradient id="fade"><stop stop-color="#edf4ff"/><stop offset=".52" stop-color="#edf4ff" stop-opacity="0"/></linearGradient>
+<linearGradient id="rock" x2=".3" y2="1"><stop stop-color="#5489e6"/><stop offset="1" stop-color="#214abc"/></linearGradient>
+<path id="tree" d="M0 0l6-17H3l5-13H6l5-15 5 15h-2l5 13h-3l6 17z"/>
+</defs>
+<path fill="url(#sky)" d="M0 0h680v270H0z"/>
+<circle cx="484" cy="123" r="71" fill="#fff9e8"/>
+<path fill="#ffffff" opacity=".75" d="M279 92q7-15 23-12 21-42 49 1 18-1 24 11zm266-22q5-12 24-11 14-25 32-1 22-4 28 12z"/>
+<path fill="#b6d3ff" d="m0 208 184-63 55 23 95-49 53 18 42-28 56 42 55-34 67 31 73-44v166H0z"/>
+<path fill="#80acf1" d="m0 241 218-76 49 11 104-64 43 29 30 10 66 51 73-71 24 10 73-39v168H0z"/>
+<path fill="url(#rock)" d="m207 270 70-63 58-22 35-7 43-40 23-6 42-53 51 61 45 30 43 50 63-15v65z"/>
+<path fill="#f5faff" d="m401 150 12-12 23-6 42-53 51 61 17 12-37-16-14-21-1 22-21-25-27 45 4-19-21 4-19 21z"/>
+<path fill="#3266d1" d="m478 79 6 40 10 18 1-22 14 21 37 16 28 18 43 50-69-14-34-32-21-14z" opacity=".65"/>
+<path fill="#264fae" d="m0 229 250-10 82 15 89-41 86 23 66-29 107-13v96H0z"/>
+<path fill="#163c93" d="m330 270 141-28 75-18 75-22 59-49v117z"/>
+<g fill="#163c93"><use href="#tree" x="535" y="237"/><use href="#tree" x="576" y="218"/><use href="#tree" x="595" y="221"/><use href="#tree" x="620" y="204"/><use href="#tree" x="640" y="186"/><use href="#tree" x="664" y="161"/></g>
+<path d="M109 204C308 190 221 89 295 110S277 168 263 124 351 56 416 54" fill="none" stroke="#3463cb" stroke-width="2" stroke-dasharray="5 6"/>
+<path fill="#2556d5" d="m410 43 64-20-27 55-13-22z"/><path d="m434 56 40-33-46 29z" fill="white"/>
+<path fill="url(#fade)" d="M0 0h680v270H0z"/>
+</svg>
+<div class="summary"><div class="eyebrow" id="label">BACKUP STATUS</div><h2 id="headline">Checking status…</h2><p id="details"></p>
+<progress id="meter" aria-label="Upload progress" hidden></progress>
+<div class="buttons"><button id="transfer" data-action="upload" hidden>Continue upload</button><a href="#activity" class="link">View activity →</a></div></div>
+</div>
+<div class="metrics panel">
+<div><span data-icon="layers"></span><div>Snapshots<strong id="count">—</strong></div></div>
+<div><span data-icon="image"></span><div>Files in latest<strong id="files">—</strong></div></div>
+<div><span data-icon="drive"></span><div>Latest size<strong id="size">—</strong></div></div>
+<div><span data-icon="shield"></span><div>Last verified<strong id="verified">—</strong></div></div>
+</div>
+</section>
+<section id="snapshots" class="panel">
+<div class="bar inset"><h3 id="tableTitle">Recent snapshots</h3><a class="link" href="#snapshots" id="all">View all →</a></div>
+<div class="scroll"><table><thead><tr><th>Snapshot</th><th>Created</th><th>Files</th><th>Size</th><th>Status</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<div id="empty" class="inset" hidden>
+<p>Start a backup to create your first snapshot.</p>
+<button data-action="restore_latest" hidden>Restore from pinned index</button></div>
+</section>
+<section id="tools" class="tools">
+<article class="panel"><span data-icon="shield"></span><h3>Verify backup</h3><p>Check Telegram messages and test a sample of files.</p><button data-action="verify">Run verification</button></article>
+<article class="panel"><span data-icon="clock"></span><h3>Retention</h3><p>See which snapshots and files your policy would remove.</p><button data-action="preview">Preview prune</button></article>
+<article class="panel"><span data-icon="heart"></span><h3>Repair library</h3><p>Check Immich originals against the last complete snapshot.</p><button data-action="scan">Scan library</button></article>
+</section>
+<section id="recovery" class="panel inset" hidden><h3>Recovery results</h3>
+<p>Choose a <a href="#snapshots" class="link">snapshot</a> to restore into a new folder in the service state directory.</p>
+<p id="readonly">Library repair is in preview mode. Enable WEB_ALLOW_HEAL and LIBRARY_WRITABLE to apply repairs.</p>
+<pre id="result" aria-live="polite"></pre><button data-action="heal" hidden>Apply repairs</button></section>
+<section id="activity" class="panel inset" hidden><h3>Service activity</h3><p>Latest entries first, since the service started.</p><pre id="log"></pre></section>
+<footer><span id="health"></span><span id="mode"></span></footer>
+</main>
+<dialog><h3 id="question"></h3><pre id="explain"></pre><form method="dialog"><button value="cancel">Close</button><button class="primary" id="ok" value="ok">Confirm</button></form></dialog>
+</body></html>

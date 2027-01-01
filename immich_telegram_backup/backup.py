@@ -282,6 +282,7 @@ class Uploader:
             delta, last[0] = sent - last[0], sent
             if self.progress:
                 self.progress.sent += delta
+                self.progress.report()
             if self.limiter:
                 await self.limiter.consume(delta)
         return callback

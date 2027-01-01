@@ -23,6 +23,10 @@ class Config:
     dirs: list = field(default_factory=lambda: ["library", "upload", "profile"])
     library: Path = Path("/library")
     library_writable: bool = False
+    web_host: str = "127.0.0.1"
+    web_port: int = 8283
+    web_password: str = field(default="", repr=False)
+    web_allow_heal: bool = False
     media_location: str = "/data"  # Immich's internal path for UPLOAD_LOCATION
     state: Path = Path("/state")
     dump_timeout: int = 1800
@@ -112,6 +116,10 @@ def load(env=None):
         dirs=dirs or ["library", "upload", "profile"],
         library=Path(env.get("LIBRARY", "/library")),
         library_writable=_bool(env, "LIBRARY_WRITABLE", False),
+        web_host=env.get("WEB_HOST", "").strip() or "127.0.0.1",
+        web_port=_int(env, "WEB_PORT", 8283),
+        web_password=env.get("WEB_PASSWORD", ""),
+        web_allow_heal=_bool(env, "WEB_ALLOW_HEAL", False),
         media_location=(env.get("IMMICH_MEDIA_LOCATION", "").strip() or "/data").rstrip("/"),
         state=Path(env.get("STATE", "/state")),
         dump_timeout=_int(env, "DUMP_TIMEOUT", 1800),
