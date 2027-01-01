@@ -4,9 +4,9 @@ Consistent, encrypted backups of an [Immich](https://immich.app) server in a pri
 channel. Each backup is a snapshot: a fresh database dump made by Immich plus every photo and
 video, so a whole gallery can be rebuilt from the channel and a passphrase.
 
-> **Work in progress.** Manage backups from the command line, the
-> [web dashboard](#web-dashboard) or a Telegram bot. See the [roadmap](docs/DESIGN.md#roadmap)
-> for publishing plans.
+Manage backups from the command line, the [web dashboard](#web-dashboard) or a Telegram bot.
+The [setup guide](docs/SETUP.md) covers the shell wrapper and Docker Compose. Both build
+from this checkout by default.
 
 Telegram is not a backup service and can remove channels or accounts. Keep another copy
 elsewhere.
@@ -31,11 +31,14 @@ Two modes, chosen at the first backup:
 - **plain**: photos and videos keep their names and can be viewed in the channel, by anyone who
   can see it, and by Telegram.
 
-The database dump and the index are always encrypted.
+The database dump and the index are always encrypted. The [backup format](docs/FORMAT.md)
+documents how to read the index and reassemble files.
 
 ## Setup
 
-You need Docker (or Podman with `ENGINE=podman`) on the machine that runs Immich.
+The commands below use the shell wrapper with Docker (or Podman with `ENGINE=podman`)
+on the machine that runs Immich. For [Docker Compose](compose.yaml), follow steps 1–6
+then continue with the [Compose setup](docs/SETUP.md#docker-compose).
 
 1. **Telegram API ID:** sign in at <https://my.telegram.org>, open *API development tools* and
    create an app. Note the API ID and hash.
@@ -129,10 +132,10 @@ This keeps the newest 3 snapshots, and the newest snapshot of each of the last 7
 `prune --yes` removes those snapshots and deletes the files no remaining snapshot needs. With
 `AUTO_PRUNE=true` the service prunes after each backup.
 
-A new snapshot that lacks more than `GUARD_PERCENT` (10) of the previous snapshot's files is
-flagged, for example when only half of a disk was mounted or files were deleted by mistake. You
-get a message, and pruning stops until you `confirm` the snapshot. The older snapshots still hold
-the files, so restore them from there if the deletion was not meant.
+A new snapshot is flagged if at least 20 files are missing and they account for more than
+`GUARD_PERCENT` (default 10%) of the previous complete snapshot's files. You get a message,
+and pruning stops until you `confirm` the snapshot. Check for a missing disk or accidental
+deletion first. The older snapshots still hold the missing files.
 
 ## Repair missing or damaged originals
 
@@ -184,9 +187,9 @@ It:
 A backup requested while Immich is off (`/backup`) starts as soon as Immich is running. The
 service never starts or stops Immich itself.
 
-With the default read-only mount, the disk holding the library can be unmounted while the
+With the wrapper's default read-only mount, the disk holding the library can be unmounted while the
 service is idle. The folder above the disk is mounted with propagation, so a remounted disk
-shows up again.
+shows up again. Compose mounts the library directly. Stop its service before unmounting the disk.
 
 ## Web dashboard
 
@@ -205,10 +208,11 @@ job lock and upload controls with the CLI and bot. It refreshes every three seco
   pruning. The service checks the plan again before removing anything.
 - **Activity** shows the latest 150 service log entries since startup.
 
-Library scans are read-only by default. To apply repairs from the dashboard, set both
+Library scans are read-only by default. With the wrapper, to apply repairs from the dashboard, set both
 `WEB_ALLOW_HEAL=true` and `LIBRARY_WRITABLE=true` in `.env` and restart the service. This
 mounts the library itself read-write for the lifetime of the service. Stop the service before
-unmounting that disk. To keep the service read-only, use [CLI repair](#repair-missing-or-damaged-originals).
+unmounting that disk. Compose requires the [writable overlay](docs/SETUP.md#docker-compose).
+To keep the service read-only, use [CLI repair](#repair-missing-or-damaged-originals).
 
 Set `WEB_PORT=0` to disable the dashboard. Set `WEB_PASSWORD` to require a login with username
 `admin`, including on a shared local machine. With no password, anyone who can connect locally
@@ -218,6 +222,9 @@ and put an HTTPS reverse proxy in front of it. Restart the service after changin
 
 ## Restore
 
+See the [recovery guide](docs/RESTORE.md) for a test restore, Compose commands and
+instructions for rebuilding on a clean host.
+
 ```bash
 ./immich-backup restore DIR                          # newest snapshot
 ./immich-backup restore DIR --snapshot 3             # an older one (see `status`)
@@ -225,8 +232,9 @@ and put an HTTPS reverse proxy in front of it. Restart the service after changin
 ./immich-backup restore DIR --index MESSAGE_ID       # from an older index message
 ```
 
-A restore never overwrites a different file, checks every file's checksum, and continues where it
-stopped when run again. Without a local index (a new machine) it uses the pinned index.
+Restore verifies downloads and can resume in the same directory. It skips existing files
+with matching size and modification time and reports conflicts. Without a local index
+it uses the pinned index.
 
 To rebuild a whole Immich:
 
@@ -242,10 +250,14 @@ To rebuild a whole Immich:
 ```bash
 pip install -r requirements.txt
 python -m unittest discover -s tests -t .
-shellcheck immich-backup
+shellcheck immich-backup contrib/test-image contrib/stop-after-snapshot
+node --check immich_telegram_backup/static/app.js
+python3 tests/check_compose.py
 ```
 
 The tests run the real backup and restore code against a fake channel and a fake Immich server.
+The [release guide](docs/RELEASING.md) covers testing the container and publishing
+versioned amd64 and arm64 images.
 
 ## License
 

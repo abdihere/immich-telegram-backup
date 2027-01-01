@@ -1,7 +1,7 @@
 # Design
 
-This document describes where the project is going. Steps 1 through 5 of the [Roadmap](#roadmap)
-are implemented; the rest is planned.
+This document covers the backup service and its storage model. For deployment and
+recovery, see [Setup](SETUP.md) and [Restore](RESTORE.md).
 
 ## Goals
 
@@ -35,9 +35,11 @@ The container's life is separate from Immich's. It keeps running when Immich is 
 web UI and bot stay available, and an upload that started while Immich was running can finish
 after Immich stops. Its state lives in its own volume, not on the photo disk.
 
-The library is mounted read-only, with `rslave` propagation so that the disk can still be
-unmounted while the tool is idle. If the library disappears during a run, the run pauses and
-resumes when it comes back. CLI restore writes to a separately mounted destination. Web
+The library is mounted read-only by default. The wrapper uses `rslave` propagation
+so that removable disks can be unmounted while the tool is idle. Compose binds the
+library directly and must be stopped before unmounting. If the library disappears during
+a run, the run pauses and resumes when it comes back. CLI restore writes to a separately
+mounted destination. Web
 restores use a fresh directory in the state volume. A writable library requires
 `LIBRARY_WRITABLE=true` and either `heal --yes` or an explicit service opt-in with
 `WEB_ALLOW_HEAL=true`.
@@ -73,8 +75,9 @@ All three can be used together:
 - daily at a set time, while Immich is running.
 
 If a backup is requested while Immich is off, the tool says so and can queue it for when Immich
-starts. It never starts or stops Immich itself; `contrib/` has an example script that makes a
-snapshot and then stops Immich.
+starts. The service never starts or stops Immich itself. The optional
+[stop-after-snapshot script](../contrib/stop-after-snapshot) runs a user-supplied stop
+command after a successful snapshot, then requests an upload.
 
 ## Storage in Telegram
 
@@ -103,9 +106,8 @@ metadata.
 
 A key is derived from the passphrase with scrypt and a random salt stored in the index. Files are
 encrypted with AES-256-GCM in independent segments, so large files can be streamed and partly
-restored. The format is described at the top of
-[`immich_telegram_backup/crypto.py`](../immich_telegram_backup/crypto.py); a full specification in
-`docs/FORMAT.md` will follow, so that a backup can be decrypted without this tool.
+restored. The [format specification](FORMAT.md) covers the encrypted stream, SQLite
+schema and how to reassemble a snapshot.
 
 ### Index
 
@@ -143,7 +145,7 @@ unfinished snapshots are never pruned.
    checked, resuming if interrupted, and with the marker folders Immich checks for.
 3. Restore the database from the snapshot's dump with Immich's *Restore from backup* (later
    possibly automated through Immich's maintenance API).
-4. The tool starts Immich's thumbnail and transcoding jobs.
+4. Start the thumbnail and transcoding jobs in Immich.
 
 ### Heal a damaged library
 
@@ -192,4 +194,6 @@ checksums and local files before applying repairs.
 3. Retention: prune, mass-deletion guard, verify. **Done.**
 4. Heal from the CLI. **Done.**
 5. Web UI. **Done.**
-6. Publishing: Compose examples, CI, container image for amd64 and arm64, setup and restore guides.
+6. Publishing. [Compose](../compose.yaml), setup and restore guides, and the
+   [CI workflow](../.github/workflows/ci.yml) are prepared. The first
+   [versioned amd64 and arm64 release](RELEASING.md) is pending.

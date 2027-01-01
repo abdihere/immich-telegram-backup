@@ -1,0 +1,35 @@
+name: immich-telegram-backup
+
+services:
+  backup:
+    build: .
+    command: ["serve"]
+    init: true
+    restart: unless-stopped
+    network_mode: host
+    user: "${BACKUP_UID:?Set BACKUP_UID to the output of id -u}:${BACKUP_GID:?Set BACKUP_GID to the output of id -g}"
+    env_file:
+      - path: .env
+        format: raw
+    environment:
+      LIBRARY: /library
+      STATE: /state
+      LIBRARY_WRITABLE: "false"
+      WEB_ALLOW_HEAL: "false"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp
+    volumes:
+      - type: bind
+        source: ${UPLOAD_LOCATION:?Set UPLOAD_LOCATION to the Immich media directory}
+        target: /library
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STATE_DIR:-${HOME}/.local/state/immich-telegram-backup}
+        target: /state
+        bind:
+          create_host_path: false

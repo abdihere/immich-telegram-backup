@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# For installations that manage Immich with a custom stop command.
+# Example from the Immich Compose directory:
+# /path/to/contrib/stop-after-snapshot docker compose stop
+set -euo pipefail
+if (( $# == 0 )); then
+  echo "Usage: stop-after-snapshot STOP_COMMAND [ARG ...]" >&2
+  exit 1
+fi
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+"$root/immich-backup" snapshot  # on failure, Immich stays up
+"$@"
+exec "$root/immich-backup" upload

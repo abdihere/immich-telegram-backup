@@ -1,0 +1,5 @@
+# Layer over compose.yaml to use a published release instead of building locally.
+services:
+  backup:
+    build: !reset null
+    image: ${BACKUP_IMAGE:?Set BACKUP_IMAGE to a published image tag or digest}

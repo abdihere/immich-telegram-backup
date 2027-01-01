@@ -1,4 +1,7 @@
-.env
-state/
-.pending
-__pycache__/
+*
+!requirements.txt
+!LICENSE
+!immich_telegram_backup/
+!immich_telegram_backup/**
+**/__pycache__/
+**/*.pyc

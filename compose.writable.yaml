@@ -1,0 +1,13 @@
+# Explicit opt-in to in-place repairs for the lifetime of this container.
+services:
+  backup:
+    environment:
+      LIBRARY_WRITABLE: "true"
+      WEB_ALLOW_HEAL: "true"
+    volumes:
+      - type: bind
+        source: ${UPLOAD_LOCATION:?Set UPLOAD_LOCATION to the Immich media directory}
+        target: /library
+        read_only: false
+        bind:
+          create_host_path: false
