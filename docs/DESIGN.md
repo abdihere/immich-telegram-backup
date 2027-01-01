@@ -185,15 +185,3 @@ password. A reverse proxy can provide HTTPS. The dashboard serves local static a
 forwards API calls to the service event loop. Pruning and applying repairs need single-use
 preview tokens. The service checks retention again under the job lock and rechecks asset
 checksums and local files before applying repairs.
-
-## Roadmap
-
-1. Core: settings, Immich API client, snapshots, one message per file in both modes, the index,
-   resume, restore from the CLI. **Done.**
-2. Notifications: Telegram bot and Immich, the service with its triggers. **Done.**
-3. Retention: prune, mass-deletion guard, verify. **Done.**
-4. Heal from the CLI. **Done.**
-5. Web UI. **Done.**
-6. Publishing. [Compose](../compose.yaml), setup and restore guides, and the
-   [CI workflow](../.github/workflows/ci.yml) are prepared. The first
-   [versioned amd64 and arm64 release](RELEASING.md) is pending.

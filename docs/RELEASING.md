@@ -7,7 +7,14 @@ useful for testing the workflow without publishing.
 
 ## Local checks
 
-Run from the repository root on Linux with Docker, Docker Compose 2.30+, Python,
+To run the Python suite directly, install the dependencies in a virtual environment.
+
+```bash
+pip install -r requirements.txt
+python -m unittest discover -s tests -t .
+```
+
+For the full checks, run from the repository root on Linux with Docker, Docker Compose 2.30+, Python,
 Node.js, ShellCheck and actionlint installed.
 
 ```bash
@@ -39,7 +46,10 @@ against a fake Immich server and local message files.
    uses the repository's `GITHUB_TOKEN` with `packages: write`, uploads the two images
    under commit-and-architecture tags and creates a single version tag. The workflow
    checks the resulting manifest for both platforms. It does not move a `latest` tag.
-4. Check the package visibility on the first release. [GitHub's container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+4. The same job uses `contents: write` to create a draft GitHub release. It attaches
+   both compressed Docker images and `SHA256SUMS`. The draft contains the registry
+   manifest, including the digest. Check the assets before publishing the draft.
+5. Check the package visibility on the first release. [GitHub's container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
    defaults new packages to private. Make the package public in its settings for
    anonymous pulls. Check the version with a clean Docker configuration before
    advertising the release.
@@ -51,5 +61,7 @@ docker run --rm --network none "$image" --version
 ```
 
 Use the full image name or its digest as `BACKUP_IMAGE` in the
-[Compose image overlay](SETUP.md#docker-compose). Record the digest in
-the release notes along with any migration or rollback instructions.
+[Compose image overlay](SETUP.md#docker-compose). Replace the draft text with release
+notes including the digest, links to the matching guides and any migration or rollback
+instructions. Publish the draft with `gh release edit v1.2.3 --draft=false --notes-file NOTES.md`,
+substituting the actual version and notes file.

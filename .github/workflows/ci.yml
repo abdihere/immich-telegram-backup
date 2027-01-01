@@ -67,7 +67,7 @@ jobs:
     needs: [checks, image]
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -94,3 +94,19 @@ jobs:
           docker buildx imagetools create -t "$image:$GITHUB_REF_NAME" "${sources[@]}"
           docker buildx imagetools inspect --raw "$image:$GITHUB_REF_NAME" |
             jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
+          docker buildx imagetools inspect "$image:$GITHUB_REF_NAME" > manifest.txt
+      - name: Draft a GitHub release with offline images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          local_image="immich-telegram-backup:$GITHUB_REF_NAME"
+          for arch in amd64 arm64; do
+            docker tag "backup:$arch" "$local_image"
+            test "$(docker image inspect --format '{{.Architecture}}' "$local_image")" = "$arch"
+            docker save "$local_image" | gzip -1 > "immich-telegram-backup-$GITHUB_REF_NAME-linux-$arch.tar.gz"
+          done
+          sha256sum immich-telegram-backup-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Immich Backup to Telegram $GITHUB_REF_NAME" --notes-file manifest.txt \
+            immich-telegram-backup-*.tar.gz SHA256SUMS

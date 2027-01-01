@@ -82,4 +82,4 @@ message there when prompted. Do not change the pin.
    restored installation and its settings.
 
 If the database is healthy and only a few originals are damaged, use the
-[repair preview](../README.md#repair-missing-or-damaged-originals) instead of rebuilding.
+[repair preview](USAGE.md#repair-missing-or-damaged-originals) instead of rebuilding.

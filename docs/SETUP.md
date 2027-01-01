@@ -3,21 +3,40 @@
 Run the tool on the Linux host that can read Immich's original files and database dumps.
 Keep a second copy of the gallery elsewhere. Telegram can remove a channel or account.
 
-## Prepare the channel and the host
+## Credentials and paths
 
-1. Follow [the credential setup](../README.md#setup) through step 6. Use a separate
-   private channel and bot for each installation. Keep the passphrase, Telegram app
-   credentials, bot token and channel ID somewhere you can reach after losing this host.
-2. Give the bot permission to post, edit, pin and delete channel messages. Use an Immich
-   admin API key with `job.create`, `maintenance` and `queue.read`. Add `user.read` and
+In a fresh checkout, create the private settings file once. Keep any existing `.env`
+when upgrading. Leave values unquoted and use one setting per line.
+
+```bash
+test -e .env || install -m 600 .env.example .env
+```
+
+1. **Telegram app.** Sign in to <https://my.telegram.org>, open *API development tools*
+   and create an app. Copy the ID and hash to `TG_API_ID` and `TG_API_HASH`.
+2. **Bot.** Send `/newbot` to [@BotFather](https://t.me/BotFather). Save the token in
+   `TG_BOT_TOKEN`. If Telegram needs a proxy, set `TG_PROXY`, for example
+   `socks5h://127.0.0.1:1080`.
+3. **Private channel.** Use a separate bot and channel for each installation. Make
+   the bot an administrator with permission to post, edit, pin and delete messages.
+   Set `TG_CHAT_ID` to the channel ID, including the minus sign. In
+   [Telegram Web](https://web.telegram.org/a/), the channel URL ends in the ID,
+   such as `#-1001234567890`. For a post link like `https://t.me/c/1234567890/5`,
+   the channel ID is `-1001234567890`.
+4. **Passphrase.** Choose a strong `BACKUP_PASSPHRASE`. Save it, the app credentials,
+   the bot token and the channel ID somewhere accessible after losing this host.
+   Without the passphrase you cannot recover the index or database dump.
+5. **Immich.** In an admin account open *Account Settings → API Keys → New API Key*.
+   Give the key `job.create`, `maintenance` and `queue.read`. Add `user.read` and
    `notification.create` for Immich notifications and `asset.read` for repair.
-3. Set `UPLOAD_LOCATION` to the absolute **host** path containing `upload/`, `backups/`,
+   Set `IMMICH_API_KEY` and check `IMMICH_URL` (default `http://localhost:2283`).
+6. Set `UPLOAD_LOCATION` to the absolute **host** path containing `upload/`, `backups/`,
    `library/` and `profile/`. If Immich puts them on different disks, present them under
    that same directory structure. External libraries need their own backups.
-4. Choose `BACKUP_MODE` before the first snapshot. The default encrypts media. In
+7. Choose `BACKUP_MODE` before the first snapshot. The default encrypts media. In
    `plain` mode Telegram and channel members can see originals, filenames and paths.
    The database dump and index are encrypted in both modes.
-5. Keep the state folder private and on persistent storage. It contains the local
+8. Keep the state folder private and on persistent storage. It contains the local
    SQLite index, Telegram sessions, pending database dumps and any web restores.
    Allow space for a dump, index copies and approximately 1 GiB per parallel upload.
    The account running the container needs read access to media and write access to state.
@@ -72,17 +91,37 @@ sources, including a missing library. `config --quiet` validates the file withou
 printing the resolved credentials. Keep the full output of `docker compose config`
 private.
 
-The base [compose.yaml](../compose.yaml) builds the checkout. If you have a
-[published release](RELEASING.md), set `BACKUP_IMAGE` to its full tag or digest, for
-example `ghcr.io/abdihere/immich-telegram-backup:vX.Y.Z` with a real version substituted.
-Use the image overlay for **every** command, skipping the build.
+### Prebuilt images
+
+The base [compose.yaml](../compose.yaml) builds the checkout. To skip the build,
+create the state directory as above and use the image overlay for **every** command.
+You can put `COMPOSE_FILE` and `BACKUP_IMAGE` in the backup project's `.env` to persist
+your selection. For registry access, use a full version tag or digest.
 
 ```bash
 export COMPOSE_FILE=compose.yaml:compose.image.yaml
+export BACKUP_IMAGE=ghcr.io/abdihere/immich-telegram-backup:v0.2.0
 docker compose pull
 docker compose run --rm backup check
 docker compose up -d
 ```
+
+For installation without registry access, download the matching Linux image archive
+and `SHA256SUMS` from the [release](https://github.com/abdihere/immich-telegram-backup/releases/tag/v0.2.0)
+into the project directory. Use `amd64` for x86-64 or `arm64` for AArch64.
+Verify the selected file before loading it.
+
+```bash
+arch=amd64
+file="immich-telegram-backup-v0.2.0-linux-$arch.tar.gz"
+grep -F "  $file" SHA256SUMS | sha256sum -c - && docker load -i "$file"
+export COMPOSE_FILE=compose.yaml:compose.image.yaml
+export BACKUP_IMAGE=immich-telegram-backup:v0.2.0
+docker compose run --rm backup check
+docker compose up -d
+```
+
+### Mounts and repairs
 
 Compose binds the library directly. Stop the container before unmounting that disk.
 By default the service and one-off commands have a read-only library even if the
@@ -100,18 +139,22 @@ COMPOSE_FILE=compose.yaml docker compose up -d --force-recreate
 Use `docker compose up -d --force-recreate` after editing settings, adding `--build`
 after updating source. `docker compose down` leaves the host state folder intact.
 For one-off commands use `docker compose run --rm backup status` or replace `status`
-with a [CLI command](../README.md#use). Use the dashboard or bot to submit jobs to
+with a [CLI command](USAGE.md#commands). Use the dashboard or bot to submit jobs to
 the running service. The wrapper's systemd and service management commands apply
 only to the shell wrapper.
 
 ## First run and acceptance check
 
-- During `check`, post in the private channel if prompted. The check briefly pins a
+- During the first `check`, post in the private channel if prompted so the bot can discover it.
+  The check briefly pins a
   test file, downloads it, deletes it and restores the previous pin. Run it while
   other writers are idle. It can send test notifications.
 - For bot commands, send `/start` in a private chat with the bot, put the returned
   ID in `TG_OWNER_ID`, restart or recreate the service, then send `/start` again.
-- Open <http://127.0.0.1:8283> on the host. Review [dashboard access](../README.md#web-dashboard)
+  The bot can now send you messages and accepts commands only from that ID.
+  Without the service, run `./immich-backup check` after setting the ID and send
+  `/start` when prompted.
+- Open <http://127.0.0.1:8283> on the host. Review [dashboard access](USAGE.md#web-dashboard)
   before allowing other devices to connect. Starting the service can resume unfinished
   uploads by default. New scheduled backups and automatic pruning are opt-in.
 - When ready, choose **Back up now**. Wait for a complete snapshot, review any warnings,

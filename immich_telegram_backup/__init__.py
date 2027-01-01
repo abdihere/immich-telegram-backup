@@ -1,6 +1,6 @@
 """Consistent, encrypted Immich backups in a private Telegram channel."""
 
-__version__ = "0.2.0.dev0"
+__version__ = "0.2.0"
 
 
 class BackupError(Exception):
